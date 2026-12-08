@@ -35,15 +35,42 @@ const TIMEFRAMES: Array<{ id: TimeframeInterval; label: string; desc: string }> 
   { id: '1m', label: '1m', desc: '1 minute' },
   { id: '5m', label: '5m', desc: '5 minutes' },
   { id: '10m', label: '10m', desc: '10 minutes' },
+  { id: '15m', label: '15m', desc: '15 minutes' },
+  { id: '30m', label: '30m', desc: '30 minutes' },
   { id: '1h', label: '1h', desc: '1 hour' },
+  { id: '4h', label: '4h', desc: '4 hours' },
   { id: '5h', label: '5h', desc: '5 hours' },
+  { id: '1d', label: '1d', desc: '1 day' },
 ];
+
+function formatCandleCountdown(sec: number): string {
+  if (sec >= 3600) {
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    return `${h}h ${m}m`;
+  }
+  if (sec >= 60) {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}m ${s}s`;
+  }
+  return `${sec}s`;
+}
+
+function formatCompactVolume(vol: number | undefined): string {
+  if (vol === undefined || isNaN(vol)) return '0';
+  if (vol >= 1_000_000_000) return `${(vol / 1_000_000_000).toFixed(2)}B`;
+  if (vol >= 1_000_000) return `${(vol / 1_000_000).toFixed(2)}M`;
+  if (vol >= 1_000) return `${(vol / 1_000).toFixed(2)}K`;
+  return vol.toFixed(vol < 10 ? 2 : 0);
+}
 
 export const TradingChart: React.FC<TradingChartProps> = ({ onOpenAssetModal }) => {
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const areaSeriesRef = useRef<ISeriesApi<'Area'> | null>(null);
+  const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
   const smaSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const emaSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const bbUpperSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
@@ -52,6 +79,8 @@ export const TradingChart: React.FC<TradingChartProps> = ({ onOpenAssetModal }) 
 
   const [showIndicatorsMenu, setShowIndicatorsMenu] = useState(false);
   const [showTimeframeMenu, setShowTimeframeMenu] = useState(false);
+  const [showVolume, setShowVolume] = useState(true);
+  const [hoveredCandle, setHoveredCandle] = useState<Candle | null>(null);
   const [candleRemainingSec, setCandleRemainingSec] = useState<number>(0);
 
   const {
@@ -168,8 +197,8 @@ export const TradingChart: React.FC<TradingChartProps> = ({ onOpenAssetModal }) 
         visible: true,
         borderColor: 'rgba(255, 255, 255, 0.08)',
         scaleMargins: {
-          top: 0.12,
-          bottom: 0.12,
+          top: 0.10,
+          bottom: 0.22,
         },
       },
       timeScale: {
@@ -202,6 +231,31 @@ export const TradingChart: React.FC<TradingChartProps> = ({ onOpenAssetModal }) 
       lineColor: '#00c679',
       lineWidth: 2,
       visible: false,
+    });
+
+    // Create Volume Histogram series on bottom overlay scale
+    volumeSeriesRef.current = chart.addHistogramSeries({
+      priceFormat: {
+        type: 'volume',
+      },
+      priceScaleId: 'volume',
+    });
+
+    chart.priceScale('volume').applyOptions({
+      scaleMargins: {
+        top: 0.82,
+        bottom: 0,
+      },
+    });
+
+    chart.subscribeCrosshairMove((param) => {
+      if (!param || !param.time) {
+        setHoveredCandle(null);
+        return;
+      }
+      const t = Number(param.time);
+      const found = candlesRef.current.find((c) => c.time === t);
+      setHoveredCandle(found || null);
     });
 
     // Create SMA series
@@ -335,9 +389,14 @@ export const TradingChart: React.FC<TradingChartProps> = ({ onOpenAssetModal }) 
     }, 60);
   }, [selectedAsset?.id, resetChartView]);
 
-  // Adjust chart view whenever candle timeframe changes
+  // Adjust chart view & timeScale seconds visibility whenever candle timeframe changes
   useEffect(() => {
-    if (!chartRef.current || candles.length === 0) return;
+    if (!chartRef.current) return;
+    const tfSec = TIMEFRAME_SECONDS[timeframe] || 5;
+    chartRef.current.timeScale().applyOptions({
+      secondsVisible: tfSec < 60,
+    });
+    if (candles.length === 0) return;
     const timer = setTimeout(() => {
       resetChartView();
     }, 60);
@@ -351,6 +410,12 @@ export const TradingChart: React.FC<TradingChartProps> = ({ onOpenAssetModal }) 
       areaSeriesRef.current.applyOptions({ visible: chartType === 'area' });
     }
   }, [chartType]);
+
+  useEffect(() => {
+    if (volumeSeriesRef.current) {
+      volumeSeriesRef.current.applyOptions({ visible: showVolume });
+    }
+  }, [showVolume]);
 
   useEffect(() => {
     if (smaSeriesRef.current) smaSeriesRef.current.applyOptions({ visible: indicators.sma });
@@ -386,9 +451,16 @@ export const TradingChart: React.FC<TradingChartProps> = ({ onOpenAssetModal }) 
       value: c.close,
     }));
 
+    const formattedVolume = sortedCandles.map((c) => ({
+      time: c.time as any,
+      value: c.volume ?? 0,
+      color: c.close >= c.open ? 'rgba(0, 198, 121, 0.38)' : 'rgba(255, 61, 90, 0.38)',
+    }));
+
     try {
       if (candleSeriesRef.current) candleSeriesRef.current.setData(formattedCandles);
       if (areaSeriesRef.current) areaSeriesRef.current.setData(formattedArea);
+      if (volumeSeriesRef.current) volumeSeriesRef.current.setData(formattedVolume as any);
     } catch (err) {
       console.warn('Lightweight charts setData error:', err);
     }
@@ -536,6 +608,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({ onOpenAssetModal }) 
   const isUp = candles.length > 1 && currentPrice >= (candles[candles.length - 2]?.close ?? currentPrice);
   const bullPct = sentiment?.bullPercent ?? 65;
   const bearPct = sentiment?.bearPercent ?? 35;
+  const activeCandle = hoveredCandle || (candles.length > 0 ? candles[candles.length - 1] : null);
 
   return (
     <div className="relative w-full h-full flex flex-col bg-[#131722] overflow-hidden select-none">
@@ -569,8 +642,17 @@ export const TradingChart: React.FC<TradingChartProps> = ({ onOpenAssetModal }) 
             </span>
             {selectedAsset?.isRealFeed && (
               <span className="bg-emerald-500/20 text-emerald-400 text-[10px] font-bold px-1.5 py-0.2 rounded uppercase tracking-wider animate-pulse">
-                LIVE
+                LIVE MARKET
               </span>
+            )}
+            {activeCandle && (
+              <div className="hidden xl:flex items-center space-x-2 text-[10px] font-mono text-gray-400 ml-2 pl-2 border-l border-white/10">
+                <span>O <b className="text-gray-200">{activeCandle.open.toFixed(dec)}</b></span>
+                <span>H <b className="text-emerald-400">{activeCandle.high.toFixed(dec)}</b></span>
+                <span>L <b className="text-rose-400">{activeCandle.low.toFixed(dec)}</b></span>
+                <span>C <b className="text-gray-200">{activeCandle.close.toFixed(dec)}</b></span>
+                <span>Vol <b className="text-sky-400">{formatCompactVolume(activeCandle.volume)}</b></span>
+              </div>
             )}
           </div>
           <div className="flex items-center space-x-3 mt-0.5">
@@ -594,9 +676,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({ onOpenAssetModal }) 
               <div className="flex items-baseline space-x-1 font-mono">
                 <span className="text-[10px] text-gray-400 font-bold uppercase">New:</span>
                 <span className="text-xs font-black text-amber-400 mono-num">
-                  {candleRemainingSec >= 60
-                    ? `${Math.floor(candleRemainingSec / 60)}m ${candleRemainingSec % 60}s`
-                    : `${candleRemainingSec}s`}
+                  {formatCandleCountdown(candleRemainingSec)}
                 </span>
               </div>
             </div>
@@ -680,7 +760,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({ onOpenAssetModal }) 
             <Clock className="w-3.5 h-3.5 text-emerald-400" />
             <span className="font-mono text-emerald-400 font-black">{timeframe}</span>
             <span className="text-[10px] text-amber-400 font-mono font-bold bg-[#121620] px-1.5 py-0.5 rounded border border-amber-400/20">
-              {candleRemainingSec}s
+              {formatCandleCountdown(candleRemainingSec)}
             </span>
           </button>
 
@@ -717,7 +797,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({ onOpenAssetModal }) 
 
         {/* Quick Timeframe Chips on Desktop */}
         <div className="hidden lg:flex items-center space-x-1 bg-[#121620]/70 p-1 rounded-xl border border-white/5">
-          {TIMEFRAMES.map((tf) => (
+          {TIMEFRAMES.filter((tf) => ['5s', '1m', '5m', '15m', '1h', '4h', '1d'].includes(tf.id)).map((tf) => (
             <button
               key={tf.id}
               onClick={() => setTimeframe(tf.id)}
@@ -791,6 +871,19 @@ export const TradingChart: React.FC<TradingChartProps> = ({ onOpenAssetModal }) 
                 </div>
                 <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${indicators.bollinger ? 'bg-emerald-500/20 text-emerald-400' : 'text-gray-500'}`}>
                   {indicators.bollinger ? 'ON' : 'OFF'}
+                </span>
+              </button>
+
+              <button
+                onClick={() => setShowVolume((v) => !v)}
+                className="w-full flex items-center justify-between p-2.5 rounded-xl hover:bg-[#222838] text-xs font-medium text-left transition"
+              >
+                <div className="flex items-center space-x-2">
+                  <div className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
+                  <span className="text-gray-200">Trading Volume</span>
+                </div>
+                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${showVolume ? 'bg-emerald-500/20 text-emerald-400' : 'text-gray-500'}`}>
+                  {showVolume ? 'ON' : 'OFF'}
                 </span>
               </button>
             </div>

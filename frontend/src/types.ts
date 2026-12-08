@@ -235,7 +235,7 @@ export interface AdminOverview {
   pendingTransactionsCount: number;
 }
 
-export type TimeframeInterval = '5s' | '15s' | '30s' | '1m' | '5m' | '10m' | '1h' | '5h';
+export type TimeframeInterval = '5s' | '15s' | '30s' | '1m' | '5m' | '10m' | '15m' | '30m' | '1h' | '4h' | '5h' | '1d';
 
 export const TIMEFRAME_SECONDS: Record<TimeframeInterval, number> = {
   '5s': 5,
@@ -244,8 +244,12 @@ export const TIMEFRAME_SECONDS: Record<TimeframeInterval, number> = {
   '1m': 60,
   '5m': 300,
   '10m': 600,
+  '15m': 900,
+  '30m': 1800,
   '1h': 3600,
+  '4h': 14400,
   '5h': 18000,
+  '1d': 86400,
 };
 
 export type Theme = 'dark' | 'light';

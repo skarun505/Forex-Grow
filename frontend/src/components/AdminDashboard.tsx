@@ -198,8 +198,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
   const [directNote, setDirectNote] = useState<string>('Admin VIP Balance Update');
   const [isSavingBalance, setIsSavingBalance] = useState<boolean>(false);
 
-  // Cashflow & Custom Date Analytics State
+  // Cashflow & Custom Date Analytics State (defaults to current month so every month starts fresh)
   const padDate = (n: number) => (n < 10 ? '0' + n : String(n));
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${padDate(d.getMonth() + 1)}`;
+  });
   const [cashflowFromDate, setCashflowFromDate] = useState<string>(() => {
     const d = new Date();
     return `${d.getFullYear()}-${padDate(d.getMonth() + 1)}-01`;
@@ -208,6 +212,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
     const d = new Date();
     return `${d.getFullYear()}-${padDate(d.getMonth() + 1)}-${padDate(d.getDate())}`;
   });
+  const [filterTabsByPeriod, setFilterTabsByPeriod] = useState<boolean>(false);
   const [cashflowUserFilter, setCashflowUserFilter] = useState<string>('ALL');
   const [cashflowTypeFilter, setCashflowTypeFilter] = useState<'ALL' | 'DEPOSIT' | 'WITHDRAWAL'>('ALL');
   const [cashflowStatusFilter, setCashflowStatusFilter] = useState<'ALL' | 'APPROVED' | 'PENDING' | 'REJECTED'>('ALL');
@@ -549,35 +554,81 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
     }
   };
 
+  const applyMonthSelection = (monthStr: string) => {
+    setSelectedMonth(monthStr);
+    if (!monthStr) {
+      setCashflowFromDate('');
+      setCashflowToDate('');
+      return;
+    }
+    const [yStr, mStr] = monthStr.split('-');
+    const y = Number(yStr);
+    const m = Number(mStr);
+    if (!y || !m) return;
+    const lastDay = new Date(y, m, 0).getDate();
+    setCashflowFromDate(`${yStr}-${mStr}-01`);
+    setCashflowToDate(`${yStr}-${mStr}-${padDate(lastDay)}`);
+  };
+
   // Cashflow Date Presets Handler
-  const applyDatePreset = (preset: 'TODAY' | 'YESTERDAY' | 'LAST7' | 'THIS_MONTH' | 'ALL_TIME') => {
+  const applyDatePreset = (preset: 'TODAY' | 'YESTERDAY' | 'LAST7' | 'THIS_MONTH' | 'LAST_MONTH' | 'ALL_TIME') => {
     const today = new Date();
     const pad = (n: number) => String(n).padStart(2, '0');
     const toYMD = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
     if (preset === 'TODAY') {
       const ymd = toYMD(today);
+      setSelectedMonth('');
       setCashflowFromDate(ymd);
       setCashflowToDate(ymd);
     } else if (preset === 'YESTERDAY') {
       const y = new Date(today);
       y.setDate(y.getDate() - 1);
       const ymd = toYMD(y);
+      setSelectedMonth('');
       setCashflowFromDate(ymd);
       setCashflowToDate(ymd);
     } else if (preset === 'LAST7') {
       const past = new Date(today);
       past.setDate(past.getDate() - 7);
+      setSelectedMonth('');
       setCashflowFromDate(toYMD(past));
       setCashflowToDate(toYMD(today));
     } else if (preset === 'THIS_MONTH') {
+      const ym = `${today.getFullYear()}-${pad(today.getMonth() + 1)}`;
+      setSelectedMonth(ym);
       const first = new Date(today.getFullYear(), today.getMonth(), 1);
       setCashflowFromDate(toYMD(first));
       setCashflowToDate(toYMD(today));
+    } else if (preset === 'LAST_MONTH') {
+      const lm = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+      const ym = `${lm.getFullYear()}-${pad(lm.getMonth() + 1)}`;
+      applyMonthSelection(ym);
     } else if (preset === 'ALL_TIME') {
+      setSelectedMonth('');
       setCashflowFromDate('');
       setCashflowToDate('');
     }
+  };
+
+  const isTimestampInRange = (ts: number | undefined, fromDate: string, toDate: string): boolean => {
+    if (!fromDate && !toDate) return true;
+    if (!ts || isNaN(ts)) return false;
+    const d = new Date(ts);
+    const ymd = `${d.getFullYear()}-${padDate(d.getMonth() + 1)}-${padDate(d.getDate())}`;
+    if (fromDate && ymd < fromDate) return false;
+    if (toDate && ymd > toDate) return false;
+    return true;
+  };
+
+  const formatFullTimestamp = (ts: number | undefined) => {
+    if (!ts || isNaN(ts)) return { date: '—', time: '—', full: '—' };
+    const d = new Date(ts);
+    return {
+      date: d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
+      time: d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      full: d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+    };
   };
 
   // Cashflow CSV Export
@@ -1096,6 +1147,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
   const safeLiveTrades = Array.isArray(liveTrades) ? liveTrades : [];
 
   const filteredLiveTrades = safeLiveTrades.filter((t) => {
+    if (filterTabsByPeriod && !isTimestampInRange(t.openTime, cashflowFromDate, cashflowToDate)) {
+      return false;
+    }
     if (!tradeSearch) return true;
     const q = tradeSearch.toLowerCase().trim();
     return (
@@ -1110,6 +1164,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
   const filteredUsers = safeUsers.filter(
     (u) =>
       Boolean(u && typeof u === 'object' && u.role === 'TRADER') &&
+      (!filterTabsByPeriod || isTimestampInRange(u.createdAt, cashflowFromDate, cashflowToDate)) &&
       ((u.name || '').toLowerCase().includes(userSearch.toLowerCase()) ||
       (u.email || '').toLowerCase().includes(userSearch.toLowerCase()) ||
       (u.id || '').toLowerCase().includes(userSearch.toLowerCase()))
@@ -1117,6 +1172,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
 
   const filteredTransactions = safeTransactions.filter((t) => {
     if (!t || typeof t !== 'object') return false;
+    if (filterTabsByPeriod && !isTimestampInRange(t.timestamp, cashflowFromDate, cashflowToDate)) return false;
     if (paymentFilter !== 'ALL' && t.status !== paymentFilter) return false;
     if (paymentTypeFilter !== 'ALL' && t.type !== paymentTypeFilter) return false;
     if (paymentUserFilter !== 'ALL' && t.userId !== paymentUserFilter) return false;
@@ -1131,6 +1187,142 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
     }
     return true;
   });
+
+  // Month-on-Month Historical Aggregation (Accounts Created, Deposits, Withdrawals, Trades, House P&L)
+  const monthlyBreakdown = (() => {
+    interface MonthRow {
+      monthKey: string;
+      monthLabel: string;
+      newUsersCount: number;
+      depositCount: number;
+      depositINR: number;
+      depositUSD: number;
+      withdrawalCount: number;
+      withdrawalINR: number;
+      withdrawalUSD: number;
+      tradesCount: number;
+      tradeVolumeINR: number;
+      tradeVolumeUSD: number;
+      housePnlINR: number;
+      housePnlUSD: number;
+    }
+
+    const map = new Map<string, MonthRow>();
+    const ensureMonth = (ts: number | undefined): MonthRow | null => {
+      if (!ts || isNaN(ts)) return null;
+      const d = new Date(ts);
+      const monthKey = `${d.getFullYear()}-${padDate(d.getMonth() + 1)}`;
+      let row = map.get(monthKey);
+      if (!row) {
+        row = {
+          monthKey,
+          monthLabel: d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+          newUsersCount: 0,
+          depositCount: 0,
+          depositINR: 0,
+          depositUSD: 0,
+          withdrawalCount: 0,
+          withdrawalINR: 0,
+          withdrawalUSD: 0,
+          tradesCount: 0,
+          tradeVolumeINR: 0,
+          tradeVolumeUSD: 0,
+          housePnlINR: 0,
+          housePnlUSD: 0,
+        };
+        map.set(monthKey, row);
+      }
+      return row;
+    };
+
+    // Always include current month so a brand new month starts fresh at 0
+    ensureMonth(Date.now());
+
+    for (const u of safeUsers) {
+      if (u?.role !== 'TRADER') continue;
+      const row = ensureMonth(u.createdAt);
+      if (row) row.newUsersCount += 1;
+    }
+
+    for (const t of safeTransactions) {
+      if (!t || t.status !== 'APPROVED') continue;
+      const row = ensureMonth(t.timestamp);
+      if (!row) continue;
+      const inr = t.currency === 'INR' ? t.amount : t.amount * 95;
+      const usd = t.currency === 'USD' ? t.amount : t.amount / 95;
+      if (t.type === 'DEPOSIT') {
+        row.depositCount += 1;
+        row.depositINR += inr;
+        row.depositUSD += usd;
+      } else if (t.type === 'WITHDRAWAL') {
+        row.withdrawalCount += 1;
+        row.withdrawalINR += inr;
+        row.withdrawalUSD += usd;
+      }
+    }
+
+    for (const tr of safeLiveTrades) {
+      if (!tr || tr.userId === 'usr_quotex_vip_99') continue;
+      const row = ensureMonth(tr.openTime);
+      if (!row) continue;
+      const isINR = (tr as any).currency === 'INR';
+      const volINR = isINR ? tr.amount : tr.amount * 95;
+      const volUSD = isINR ? tr.amount / 95 : tr.amount;
+      row.tradesCount += 1;
+      row.tradeVolumeINR += volINR;
+      row.tradeVolumeUSD += volUSD;
+      if (tr.status === 'WON') {
+        const profit = tr.profit || 0;
+        row.housePnlINR -= isINR ? profit : profit * 95;
+        row.housePnlUSD -= isINR ? profit / 95 : profit;
+      } else if (tr.status === 'LOST') {
+        row.housePnlINR += volINR;
+        row.housePnlUSD += volUSD;
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+  })();
+
+  // Selected Period Summary (Monthly or Custom Date Range)
+  const periodMetrics = (() => {
+    const usersInPeriod = safeUsers.filter(
+      (u) => u?.role === 'TRADER' && isTimestampInRange(u.createdAt, cashflowFromDate, cashflowToDate)
+    );
+    const txInPeriod = safeTransactions.filter((t) =>
+      isTimestampInRange(t.timestamp, cashflowFromDate, cashflowToDate)
+    );
+    const tradesInPeriod = safeLiveTrades.filter(
+      (tr) => tr.userId !== 'usr_quotex_vip_99' && isTimestampInRange(tr.openTime, cashflowFromDate, cashflowToDate)
+    );
+
+    const depApproved = txInPeriod.filter((t) => t.type === 'DEPOSIT' && t.status === 'APPROVED');
+    const wdApproved = txInPeriod.filter((t) => t.type === 'WITHDRAWAL' && t.status === 'APPROVED');
+    const pendingCount = txInPeriod.filter((t) => t.status === 'PENDING').length;
+
+    const depUSD = depApproved.reduce((s, t) => s + (t.currency === 'USD' ? t.amount : t.amount / 95), 0);
+    const wdUSD = wdApproved.reduce((s, t) => s + (t.currency === 'USD' ? t.amount : t.amount / 95), 0);
+    const volUSD = tradesInPeriod.reduce((s, tr) => s + ((tr as any).currency === 'INR' ? tr.amount / 95 : tr.amount), 0);
+    let housePnlUSD = 0;
+    for (const tr of tradesInPeriod) {
+      const isINR = (tr as any).currency === 'INR';
+      if (tr.status === 'WON') housePnlUSD -= isINR ? (tr.profit || 0) / 95 : (tr.profit || 0);
+      else if (tr.status === 'LOST') housePnlUSD += isINR ? tr.amount / 95 : tr.amount;
+    }
+
+    return {
+      newUsersCount: usersInPeriod.length,
+      depositCount: depApproved.length,
+      depositUSD: Number(depUSD.toFixed(2)),
+      withdrawalCount: wdApproved.length,
+      withdrawalUSD: Number(wdUSD.toFixed(2)),
+      netCashflowUSD: Number((depUSD - wdUSD).toFixed(2)),
+      tradesCount: tradesInPeriod.length,
+      tradeVolumeUSD: Number(volUSD.toFixed(2)),
+      housePnlUSD: Number(housePnlUSD.toFixed(2)),
+      pendingCount,
+    };
+  })();
 
   return (
     <div className={`fixed inset-0 z-50 flex flex-col overflow-hidden select-none font-sans transition-colors duration-200 ${
@@ -1404,6 +1596,200 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
         {/* ================= TAB 1: OVERVIEW ================= */}
         {activeTab === 'OVERVIEW' && (
           <div className="space-y-6">
+            {/* Month-on-Month & Custom Date Period Selector */}
+            <div className={`border rounded-3xl p-4 sm:p-5 space-y-4 transition-colors ${
+              isLight ? 'bg-white border-slate-200 text-slate-800 shadow-sm' : 'bg-[#161a26] border-[#262c3e] text-white'
+            }`}>
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <h3 className={`text-sm sm:text-base font-black flex items-center space-x-2 ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                    <Calendar className="w-5 h-5 text-emerald-500" />
+                    <span>Month-on-Month &amp; Custom Date Overview</span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                      {cashflowFromDate || cashflowToDate
+                        ? `${cashflowFromDate || 'Start'} → ${cashflowToDate || 'Now'}`
+                        : 'ALL TIME'}
+                    </span>
+                  </h3>
+                  <p className={`text-xs mt-0.5 ${isLight ? 'text-slate-500' : 'text-gray-400'}`}>
+                    Each month starts fresh for monthly reporting while preserving full historical records. Pick any month or custom date range.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="month"
+                    value={selectedMonth}
+                    onChange={(e) => applyMonthSelection(e.target.value)}
+                    className={`border rounded-xl px-2.5 py-1.5 text-xs font-bold focus:outline-none ${
+                      isLight ? 'bg-slate-50 border-slate-300 text-slate-900' : 'bg-[#121620] border-[#2e354b] text-white'
+                    }`}
+                    title="Select Month (YYYY-MM)"
+                  />
+                  <input
+                    type="date"
+                    value={cashflowFromDate}
+                    onChange={(e) => { setSelectedMonth(''); setCashflowFromDate(e.target.value); }}
+                    className={`border rounded-xl px-2.5 py-1.5 text-xs font-bold focus:outline-none ${
+                      isLight ? 'bg-slate-50 border-slate-300 text-slate-900' : 'bg-[#121620] border-[#2e354b] text-white'
+                    }`}
+                    title="From Date"
+                  />
+                  <span className="text-xs text-gray-400">to</span>
+                  <input
+                    type="date"
+                    value={cashflowToDate}
+                    onChange={(e) => { setSelectedMonth(''); setCashflowToDate(e.target.value); }}
+                    className={`border rounded-xl px-2.5 py-1.5 text-xs font-bold focus:outline-none ${
+                      isLight ? 'bg-slate-50 border-slate-300 text-slate-900' : 'bg-[#121620] border-[#2e354b] text-white'
+                    }`}
+                    title="To Date"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => applyDatePreset('THIS_MONTH')}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition ${
+                      isLight ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200' : 'bg-[#121620] border-[#2e354b] text-gray-300 hover:text-white'
+                    }`}
+                  >
+                    This Month
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyDatePreset('LAST_MONTH')}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition ${
+                      isLight ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200' : 'bg-[#121620] border-[#2e354b] text-gray-300 hover:text-white'
+                    }`}
+                  >
+                    Last Month
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyDatePreset('ALL_TIME')}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition ${
+                      !cashflowFromDate && !cashflowToDate
+                        ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400'
+                        : isLight ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200' : 'bg-[#121620] border-[#2e354b] text-gray-300 hover:text-white'
+                    }`}
+                  >
+                    All Time
+                  </button>
+                </div>
+              </div>
+
+              {/* Selected Period Summary Cards */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                <div className={`p-3 rounded-2xl border ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#121620] border-[#262c3e]'}`}>
+                  <div className="text-[10px] font-bold uppercase text-gray-400">New Accounts</div>
+                  <div className="text-lg font-black mono-num mt-0.5">{periodMetrics.newUsersCount}</div>
+                  <div className="text-[10px] text-gray-500">Created in period</div>
+                </div>
+                <div className={`p-3 rounded-2xl border ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#121620] border-[#262c3e]'}`}>
+                  <div className="text-[10px] font-bold uppercase text-gray-400">Period Deposits</div>
+                  <div className="text-base font-black text-emerald-400 mono-num mt-0.5">{formatMoney(periodMetrics.depositUSD).primary}</div>
+                  <div className="text-[10px] text-gray-500">{periodMetrics.depositCount} approved</div>
+                </div>
+                <div className={`p-3 rounded-2xl border ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#121620] border-[#262c3e]'}`}>
+                  <div className="text-[10px] font-bold uppercase text-gray-400">Period Withdrawals</div>
+                  <div className="text-base font-black text-rose-400 mono-num mt-0.5">{formatMoney(periodMetrics.withdrawalUSD).primary}</div>
+                  <div className="text-[10px] text-gray-500">{periodMetrics.withdrawalCount} settled</div>
+                </div>
+                <div className={`p-3 rounded-2xl border ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#121620] border-[#262c3e]'}`}>
+                  <div className="text-[10px] font-bold uppercase text-gray-400">Net Cashflow</div>
+                  <div className={`text-base font-black mono-num mt-0.5 ${periodMetrics.netCashflowUSD >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    {periodMetrics.netCashflowUSD >= 0 ? '+' : '-'}{formatMoney(Math.abs(periodMetrics.netCashflowUSD)).primary}
+                  </div>
+                  <div className="text-[10px] text-gray-500">{formatMoney(periodMetrics.netCashflowUSD).secondary}</div>
+                </div>
+                <div className={`p-3 rounded-2xl border ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#121620] border-[#262c3e]'}`}>
+                  <div className="text-[10px] font-bold uppercase text-gray-400">Period Trade Vol</div>
+                  <div className="text-base font-black text-sky-400 mono-num mt-0.5">{formatMoney(periodMetrics.tradeVolumeUSD).primary}</div>
+                  <div className="text-[10px] text-gray-500">{periodMetrics.tradesCount} trades</div>
+                </div>
+                <div className={`p-3 rounded-2xl border ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#121620] border-[#262c3e]'}`}>
+                  <div className="text-[10px] font-bold uppercase text-gray-400">Period House P&amp;L</div>
+                  <div className={`text-base font-black mono-num mt-0.5 ${periodMetrics.housePnlUSD >= 0 ? 'text-amber-400' : 'text-rose-400'}`}>
+                    {periodMetrics.housePnlUSD >= 0 ? '+' : '-'}{formatMoney(Math.abs(periodMetrics.housePnlUSD)).primary}
+                  </div>
+                  <div className="text-[10px] text-gray-500">{periodMetrics.pendingCount} pending tx</div>
+                </div>
+              </div>
+
+              {/* Month-on-Month Historical Breakdown Table */}
+              <div className="overflow-x-auto pt-1">
+                <table className="w-full text-left text-xs min-w-[780px]">
+                  <thead className={`border-b uppercase text-[10px] font-black ${
+                    isLight ? 'bg-slate-100 border-slate-200 text-slate-600' : 'bg-[#121620] border-[#262c3e] text-gray-400'
+                  }`}>
+                    <tr>
+                      <th className="py-2.5 px-3">Month</th>
+                      <th className="py-2.5 px-3 text-center">New Accounts</th>
+                      <th className="py-2.5 px-3 text-right">Deposits</th>
+                      <th className="py-2.5 px-3 text-right">Withdrawals</th>
+                      <th className="py-2.5 px-3 text-right">Net Cashflow</th>
+                      <th className="py-2.5 px-3 text-right">Trade Volume</th>
+                      <th className="py-2.5 px-3 text-right">House P&amp;L</th>
+                      <th className="py-2.5 px-3 text-right">Inspect</th>
+                    </tr>
+                  </thead>
+                  <tbody className={`divide-y ${isLight ? 'divide-slate-100' : 'divide-[#262c3e]/60'}`}>
+                    {monthlyBreakdown.map((m) => {
+                      const netINR = m.depositINR - m.withdrawalINR;
+                      const isSelected = selectedMonth === m.monthKey;
+                      return (
+                        <tr
+                          key={m.monthKey}
+                          onClick={() => applyMonthSelection(m.monthKey)}
+                          className={`cursor-pointer transition ${
+                            isSelected
+                              ? 'bg-emerald-500/10'
+                              : isLight ? 'hover:bg-slate-50' : 'hover:bg-[#1f2537]/50'
+                          }`}
+                        >
+                          <td className="py-2.5 px-3 font-bold">
+                            <span className={isLight ? 'text-slate-900' : 'text-white'}>{m.monthLabel}</span>
+                            <span className="ml-1.5 text-[10px] font-mono text-gray-400">({m.monthKey})</span>
+                          </td>
+                          <td className="py-2.5 px-3 text-center font-mono font-bold text-sky-400">{m.newUsersCount}</td>
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-400">
+                            ₹{m.depositINR.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                            <span className="block text-[10px] text-gray-500">{m.depositCount} tx</span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-rose-400">
+                            ₹{m.withdrawalINR.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                            <span className="block text-[10px] text-gray-500">{m.withdrawalCount} tx</span>
+                          </td>
+                          <td className={`py-2.5 px-3 text-right font-mono font-black ${netINR >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            {netINR >= 0 ? '+' : '-'}₹{Math.abs(netINR).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-bold">
+                            ₹{m.tradeVolumeINR.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                            <span className="block text-[10px] text-gray-500">{m.tradesCount} trades</span>
+                          </td>
+                          <td className={`py-2.5 px-3 text-right font-mono font-black ${m.housePnlINR >= 0 ? 'text-amber-400' : 'text-rose-400'}`}>
+                            {m.housePnlINR >= 0 ? '+' : '-'}₹{Math.abs(m.housePnlINR).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                applyMonthSelection(m.monthKey);
+                                setActiveTab('CASHFLOW');
+                              }}
+                              className="px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-bold hover:bg-emerald-500/25"
+                            >
+                              Cashflow →
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               {/* Quick Actions Panel */}
               <div className={`border rounded-3xl p-6 space-y-4 transition-colors ${
@@ -1614,7 +2000,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
                 />
               </div>
 
-              <div className="flex items-center space-x-4">
+              <div className="flex flex-wrap items-center gap-2 sm:gap-4">
+                <button
+                  type="button"
+                  onClick={() => setFilterTabsByPeriod((v) => !v)}
+                  className={`flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
+                    filterTabsByPeriod
+                      ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
+                      : isLight
+                      ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      : 'bg-[#161a26] border-[#262c3e] text-gray-300 hover:text-white'
+                  }`}
+                  title="Filter accounts created in the selected Month / Custom Date range"
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>{filterTabsByPeriod ? `Joined: ${cashflowFromDate || 'Start'} → ${cashflowToDate || 'Now'}` : 'Filter by Month/Date'}</span>
+                </button>
                 <div className={`text-xs font-semibold hidden sm:block ${isLight ? 'text-slate-500' : 'text-gray-400'}`}>
                   Showing {filteredUsers.length} Registered Accounts
                 </div>
@@ -1671,6 +2072,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
                           </div>
                         )}
                         <div className="text-[10px] font-mono text-gray-500">ID: {u.id}</div>
+                        <div className="text-[10px] font-mono text-sky-400/90 flex items-center space-x-1 mt-0.5">
+                          <Clock className="w-3 h-3 shrink-0" />
+                          <span>Created: {formatFullTimestamp(u.createdAt).full}</span>
+                        </div>
                         {/* Admin Password View & Peek */}
                         <div className="flex items-center space-x-1.5 mt-1 text-xs font-mono">
                           <span className="text-[11px] text-gray-400 font-sans">Pass:</span>
@@ -1853,6 +2258,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
                             </div>
                           )}
                           <div className={`text-[10px] font-mono ${isLight ? 'text-slate-400' : 'text-gray-500'}`}>ID: {u.id}</div>
+                          <div className="text-[10px] font-mono text-sky-400/90 flex items-center space-x-1 mt-0.5">
+                            <Clock className="w-3 h-3 shrink-0" />
+                            <span>Created: {formatFullTimestamp(u.createdAt).full}</span>
+                          </div>
                           {/* Admin Password View & Peek */}
                           <div className="flex items-center space-x-1.5 mt-1 text-[11px] font-mono">
                             <span className="text-gray-400 font-sans text-[10px]">Pass:</span>
@@ -2114,7 +2523,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
               <div className={`p-4 sm:p-5 rounded-3xl border space-y-4 transition-colors ${
                 isLight ? 'bg-white border-slate-200 shadow-sm' : 'bg-[#161a26] border-[#262c3e]'
               }`}>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                  {/* Month Picker */}
+                  <div>
+                    <label className={`text-xs font-bold block mb-1.5 flex items-center gap-1 ${isLight ? 'text-slate-700' : 'text-gray-300'}`}>
+                      <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Month (Fresh)</span>
+                    </label>
+                    <input
+                      type="month"
+                      value={selectedMonth}
+                      onChange={(e) => applyMonthSelection(e.target.value)}
+                      className={`w-full border rounded-xl px-3 py-2 text-xs font-bold focus:outline-none transition ${
+                        isLight ? 'bg-slate-50 border-slate-300 text-slate-900' : 'bg-[#121620] border-[#2e354b] text-white'
+                      }`}
+                    />
+                  </div>
+
                   {/* From Date */}
                   <div>
                     <label className={`text-xs font-bold block mb-1.5 flex items-center gap-1 ${isLight ? 'text-slate-700' : 'text-gray-300'}`}>
@@ -2125,7 +2550,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
                       <input
                         type="date"
                         value={cashflowFromDate}
-                        onChange={(e) => setCashflowFromDate(e.target.value)}
+                        onChange={(e) => { setSelectedMonth(''); setCashflowFromDate(e.target.value); }}
                         className={`w-full border rounded-xl px-3 py-2 text-xs font-bold focus:outline-none transition ${
                           isLight ? 'bg-slate-50 border-slate-300 text-slate-900' : 'bg-[#121620] border-[#2e354b] text-white'
                         }`}
@@ -2143,7 +2568,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
                       <input
                         type="date"
                         value={cashflowToDate}
-                        onChange={(e) => setCashflowToDate(e.target.value)}
+                        onChange={(e) => { setSelectedMonth(''); setCashflowToDate(e.target.value); }}
                         className={`w-full border rounded-xl px-3 py-2 text-xs font-bold focus:outline-none transition ${
                           isLight ? 'bg-slate-50 border-slate-300 text-slate-900' : 'bg-[#121620] border-[#2e354b] text-white'
                         }`}
@@ -2221,6 +2646,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
                     { id: 'YESTERDAY', label: 'Yesterday' },
                     { id: 'LAST7', label: 'Last 7 Days' },
                     { id: 'THIS_MONTH', label: 'This Month' },
+                    { id: 'LAST_MONTH', label: 'Last Month' },
                     { id: 'ALL_TIME', label: 'All Time' },
                   ].map((p) => (
                     <button
@@ -2358,7 +2784,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
                       isLight ? 'bg-slate-100 border-slate-200 text-slate-600' : 'bg-[#121620] border-[#262c3e] text-gray-400'
                     }`}>
                       <tr>
-                        <th className="py-3 px-4">Trader</th>
+                        <th className="py-3 px-4">Timestamp</th>
+                      <th className="py-3 px-4">Trader</th>
                         <th className="py-3 px-3">Base Currency</th>
                         <th className="py-3 px-3 text-right">Deposited</th>
                         <th className="py-3 px-3 text-right">Withdrawn</th>
@@ -2631,6 +3058,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
                 {/* Status Filter */}
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className={`text-[11px] font-bold uppercase tracking-wider mr-1 ${isLight ? 'text-slate-500' : 'text-gray-400'}`}>Status:</span>
+                  <button
+                    type="button"
+                    onClick={() => setFilterTabsByPeriod((v) => !v)}
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition border flex items-center space-x-1 ${
+                      filterTabsByPeriod
+                        ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
+                        : isLight ? 'bg-slate-50 border-slate-200 text-slate-600' : 'bg-[#121622] border-[#262c3e] text-gray-400 hover:text-white'
+                    }`}
+                    title="Filter Deposits & Withdrawals by selected Month/Date"
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>{filterTabsByPeriod ? `${cashflowFromDate || 'Start'} → ${cashflowToDate || 'Now'}` : 'All Dates'}</span>
+                  </button>
                   {(['ALL', 'APPROVED', 'PENDING', 'REJECTED'] as const).map((filter) => {
                     const count = safeTransactions.filter((t) => filter === 'ALL' || t.status === filter).length;
                     return (
@@ -2802,8 +3242,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
                         <div className={`text-xs font-bold ${isLight ? 'text-slate-700' : 'text-gray-300'}`}>
                           {tx.method}
                         </div>
-                        <div className="text-[10px] text-gray-500">
-                          {new Date(tx.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        <div className="text-[10px] text-gray-400 font-mono">
+                          {formatFullTimestamp(tx.timestamp).full}
                         </div>
                       </div>
                     </div>
@@ -3050,8 +3490,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
                 </p>
               </div>
 
-              {/* Search & Count */}
-              <div className="flex items-center space-x-3">
+              {/* Search, Date Filter & Count */}
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={() => setFilterTabsByPeriod((v) => !v)}
+                  className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                    filterTabsByPeriod
+                      ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
+                      : isLight
+                      ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      : 'bg-[#181c2b] border-[#252c40] text-gray-300 hover:text-white'
+                  }`}
+                  title="Filter trades by selected Month / Custom Date range"
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>{filterTabsByPeriod ? `${cashflowFromDate || 'Start'} → ${cashflowToDate || 'Now'}` : 'All Dates'}</span>
+                </button>
                 <div className={`flex items-center space-x-2 px-3 py-1.5 rounded-xl border ${
                   isLight ? 'bg-white border-slate-200' : 'bg-[#181c2b] border-[#252c40]'
                 }`}>
@@ -3088,6 +3543,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
                     <tr className={`border-b text-[10px] font-black uppercase tracking-wider ${
                       isLight ? 'bg-slate-100 border-slate-200 text-slate-600' : 'bg-[#181c2b] border-[#252c40] text-gray-400'
                     }`}>
+                      <th className="py-3 px-4">Timestamp</th>
                       <th className="py-3 px-4">Trader</th>
                       <th className="py-3 px-4">Asset</th>
                       <th className="py-3 px-4">Direction</th>
@@ -3101,7 +3557,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
                   <tbody className="divide-y divide-white/5 font-mono">
                     {filteredLiveTrades.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="py-12 text-center text-gray-500">
+                        <td colSpan={9} className="py-12 text-center text-gray-500">
                           <Activity className="w-8 h-8 text-gray-500 mx-auto mb-2 opacity-50" />
                           <p className="text-xs font-medium">No live trading contracts matching your filter.</p>
                         </td>
@@ -3117,6 +3573,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
 
                         return (
                           <tr key={t.id} className="hover:bg-white/5 transition">
+                            <td className="py-3 px-4 font-mono whitespace-nowrap">
+                              <div className={`font-bold text-[11px] ${isLight ? 'text-slate-900' : 'text-gray-200'}`}>
+                                {formatFullTimestamp(t.openTime).date}
+                              </div>
+                              <div className="text-[10px] text-gray-400">
+                                {formatFullTimestamp(t.openTime).time} • {t.duration >= 60 ? `${Math.round(t.duration / 60)}m` : `${t.duration}s`}
+                              </div>
+                            </td>
                             <td className="py-3 px-4 font-sans">
                               <span className={`font-bold text-xs block ${isLight ? 'text-slate-900' : 'text-gray-100'}`}>
                                 {t.userName || 'Trader'}

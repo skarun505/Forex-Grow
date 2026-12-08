@@ -11,7 +11,20 @@ const DURATION_PRESETS = [
   { label: '1m', seconds: 60 },
   { label: '2m', seconds: 120 },
   { label: '5m', seconds: 300 },
+  { label: '10m', seconds: 600 },
+  { label: '15m', seconds: 900 },
+  { label: '30m', seconds: 1800 },
+  { label: '45m', seconds: 2700 },
 ];
+
+function formatDurationLabel(seconds: number): string {
+  if (seconds >= 60) {
+    const mins = Math.floor(seconds / 60);
+    const rem = seconds % 60;
+    return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+  }
+  return `${seconds}s`;
+}
 
 export const OrderPanel: React.FC = () => {
   const { selectedAsset, placeTrade, account, theme, sentiment } = useTrading();
@@ -108,12 +121,17 @@ export const OrderPanel: React.FC = () => {
             <div className="flex items-center justify-between text-xs font-semibold mb-2">
               <span className={`flex items-center space-x-1.5 ${isLight ? 'text-slate-500' : 'text-gray-400'}`}>
                 <Clock className="w-3.5 h-3.5" />
-                <span>Expiry Duration</span>
+                <span>Trade Ends Time</span>
               </span>
-              <span className={`font-bold ${isLight ? 'text-slate-800' : 'text-gray-200'}`}>{duration}s</span>
+              <span className={`font-bold ${isLight ? 'text-slate-800' : 'text-gray-200'}`}>
+                {formatDurationLabel(duration)}
+                <span className={`ml-1.5 text-[10px] font-mono ${isLight ? 'text-slate-500' : 'text-gray-400'}`}>
+                  ({new Date(Date.now() + duration * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})
+                </span>
+              </span>
             </div>
 
-            <div className={`grid grid-cols-5 gap-1.5 p-1.5 rounded-xl border transition-colors ${
+            <div className={`grid grid-cols-4 gap-1.5 p-1.5 rounded-xl border transition-colors ${
               isLight ? 'bg-slate-100 border-slate-200' : 'bg-[#121620] border-[#2e354b]'
             }`}>
               {DURATION_PRESETS.map((preset) => (
@@ -388,15 +406,15 @@ export const OrderPanel: React.FC = () => {
 
         {/* Row 1: Duration Selector & Amount in compact row */}
         <div className="flex items-center space-x-2">
-          {/* Duration Chips */}
-          <div className={`flex items-center border rounded-xl p-0.5 sm:p-1 space-x-1 flex-shrink-0 ${
+          {/* Duration Chips (scrollable up to 45m) */}
+          <div className={`flex items-center border rounded-xl p-0.5 sm:p-1 space-x-1 max-w-[165px] sm:max-w-[230px] overflow-x-auto no-scrollbar scrollbar-none flex-shrink-0 ${
             isLight ? 'bg-slate-100 border-slate-200' : 'bg-[#121620] border-[#2e354b]'
           }`}>
-            {DURATION_PRESETS.slice(0, 5).map((p) => (
+            {DURATION_PRESETS.map((p) => (
               <button
                 key={p.seconds}
                 onClick={() => setDuration(p.seconds)}
-                className={`px-1.5 sm:px-2 py-1 text-[10px] sm:text-[11px] font-bold rounded-lg transition active:scale-95 ${
+                className={`px-1.5 sm:px-2 py-1 text-[10px] sm:text-[11px] font-bold rounded-lg transition active:scale-95 whitespace-nowrap flex-shrink-0 ${
                   duration === p.seconds
                     ? (isLight ? 'bg-emerald-600 text-white shadow-sm' : 'bg-[#222838] text-emerald-400 border border-emerald-500/30')
                     : (isLight ? 'text-slate-600' : 'text-gray-400')

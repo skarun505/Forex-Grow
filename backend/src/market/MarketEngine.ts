@@ -2,10 +2,11 @@ import { EventEmitter } from 'events';
 import fs from 'fs';
 import path from 'path';
 import { Asset, Candle, Tick, Sentiment } from '../types.js';
-import { BinanceFeed } from './BinanceFeed.js';
+import { BinanceFeed, fetchBinanceKlines, fetchBinance24hTickers } from './BinanceFeed.js';
+import { YahooFinanceFeed, YAHOO_SYMBOL_MAP, fetchYahooCandles } from './YahooFinanceFeed.js';
 import { SupabaseDb } from '../db/supabase.js';
 
-export const SUPPORTED_TIMEFRAMES = [5, 15, 30, 60, 300, 600, 3600, 18000];
+export const SUPPORTED_TIMEFRAMES = [5, 15, 30, 60, 300, 600, 900, 1800, 3600, 14400, 18000, 86400];
 
 interface AssetState {
   asset: Asset;
@@ -41,6 +42,7 @@ export class MarketEngine extends EventEmitter {
   private sentimentTimer: NodeJS.Timeout | null = null;
   private readonly candleIntervalSeconds = 5;
   private binanceFeed: BinanceFeed;
+  private yahooFeed: YahooFinanceFeed;
   private fixed99ReturnMode: boolean = true;
   private customPayouts: Map<string, number> = new Map();
 
@@ -136,8 +138,10 @@ export class MarketEngine extends EventEmitter {
   constructor() {
     super();
     this.binanceFeed = new BinanceFeed();
+    this.yahooFeed = new YahooFinanceFeed();
     this.initializeAssets();
     this.setupBinanceIntegration();
+    this.setupYahooIntegration();
     this.loadLocalPayouts();
     this.applyActivePayouts();
     this.initSupabasePayouts();
@@ -213,8 +217,9 @@ export class MarketEngine extends EventEmitter {
           const wickRange = vol * 0.8;
           const high = Number(Math.max(open, close, Math.max(open, close) + rng() * wickRange).toFixed(dec));
           const low = Number(Math.max(0.0001, Math.min(open, close) - rng() * wickRange).toFixed(dec));
+          const volume = Math.max(10, Math.round((Math.abs(close - open) + (high - low)) / Math.max(close, 0.0001) * 850000 + rng() * 500));
 
-          candles.push({ time: cTime, open, high, low, close });
+          candles.push({ time: cTime, open, high, low, close, volume });
           runningPrice = close;
         }
 
@@ -225,6 +230,7 @@ export class MarketEngine extends EventEmitter {
           high: lastCandle.close,
           low: lastCandle.close,
           close: lastCandle.close,
+          volume: lastCandle.volume || 100,
         };
 
         timeframeCandles.set(tf, candles);
@@ -264,7 +270,7 @@ export class MarketEngine extends EventEmitter {
     }
   }
 
-  private applyTick(state: AssetState, price: number, nowSeconds: number) {
+  private applyTick(state: AssetState, price: number, nowSeconds: number, tickVolume: number = 0) {
     state.asset.currentPrice = price;
 
     for (const tf of SUPPORTED_TIMEFRAMES) {
@@ -283,11 +289,15 @@ export class MarketEngine extends EventEmitter {
           high: price,
           low: price,
           close: price,
+          volume: tickVolume > 0 ? tickVolume : 1,
         });
       } else {
         curr.close = price;
         if (price > curr.high) curr.high = price;
         if (price < curr.low) curr.low = price;
+        if (tickVolume > 0) {
+          curr.volume = Number(((curr.volume || 0) + tickVolume).toFixed(2));
+        }
       }
     }
 
@@ -300,7 +310,7 @@ export class MarketEngine extends EventEmitter {
   }
 
   private setupBinanceIntegration() {
-    this.binanceFeed.on('price', (data: { assetId: string; price: number; open: number; high: number; low: number; time: number }) => {
+    this.binanceFeed.on('price', (data: { assetId: string; price: number; open: number; high: number; low: number; volume?: number; time: number }) => {
       const state = this.assets.get(data.assetId);
       if (!state) return;
 
@@ -309,7 +319,7 @@ export class MarketEngine extends EventEmitter {
       state.asset.isRealFeed = true;
 
       const nowSeconds = Math.floor(Date.now() / 1000);
-      this.applyTick(state, formattedPrice, nowSeconds);
+      this.applyTick(state, formattedPrice, nowSeconds, data.volume || 0);
 
       this.emit('tick', {
         assetId: state.asset.id,
@@ -318,6 +328,134 @@ export class MarketEngine extends EventEmitter {
       });
       this.emit('candle_update', { assetId: state.asset.id, candle: { ...state.currentCandle } });
     });
+  }
+
+  private setupYahooIntegration() {
+    this.yahooFeed.on('price', (data: { assetId: string; price: number; change24h?: number; volume?: number; time: number }) => {
+      const state = this.assets.get(data.assetId);
+      if (!state) return;
+
+      const dec = state.asset.decimalPlaces;
+      const formattedPrice = Number(data.price.toFixed(dec));
+      state.asset.isRealFeed = true;
+      if (typeof data.change24h === 'number') {
+        state.asset.change24h = data.change24h;
+      }
+
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      this.applyTick(state, formattedPrice, nowSeconds, data.volume || 0);
+
+      this.emit('tick', {
+        assetId: state.asset.id,
+        price: formattedPrice,
+        time: nowSeconds,
+      });
+      this.emit('candle_update', { assetId: state.asset.id, candle: { ...state.currentCandle } });
+    });
+  }
+
+  private reanchorSyntheticSubTimeframes(state: AssetState, realPrice: number) {
+    const dec = state.asset.decimalPlaces;
+    const subTfs = [5, 15, 30, 600, 18000];
+    for (const tf of subTfs) {
+      const history = state.timeframeCandles.get(tf);
+      const curr = state.timeframeCurrentCandle.get(tf);
+      if (!history || !curr || history.length === 0) continue;
+      const lastClose = curr.close || history[history.length - 1].close;
+      if (!lastClose || lastClose <= 0) continue;
+      const ratio = realPrice / lastClose;
+      if (Math.abs(ratio - 1) < 0.0005) continue;
+
+      for (const c of history) {
+        c.open = Number((c.open * ratio).toFixed(dec));
+        c.high = Number((c.high * ratio).toFixed(dec));
+        c.low = Number((c.low * ratio).toFixed(dec));
+        c.close = Number((c.close * ratio).toFixed(dec));
+      }
+      curr.open = Number((curr.open * ratio).toFixed(dec));
+      curr.high = Number((curr.high * ratio).toFixed(dec));
+      curr.low = Number((curr.low * ratio).toFixed(dec));
+      curr.close = Number((curr.close * ratio).toFixed(dec));
+    }
+  }
+
+  private async hydrateHistoricalCandles() {
+    const realTimeframes = [60, 300, 900, 1800, 3600, 14400, 86400];
+    const cryptoSymbols: string[] = [];
+    for (const state of this.assets.values()) {
+      if (state.asset.category === 'crypto') cryptoSymbols.push(state.asset.id);
+    }
+
+    // 1. Fetch Binance 24h stats for crypto
+    try {
+      const tickers = await fetchBinance24hTickers(cryptoSymbols);
+      for (const [sym, info] of tickers.entries()) {
+        const state = this.assets.get(sym);
+        if (!state || info.price <= 0) continue;
+        const dec = state.asset.decimalPlaces;
+        const price = Number(info.price.toFixed(dec));
+        state.asset.currentPrice = price;
+        state.asset.change24h = Number(info.change24h.toFixed(2));
+        state.asset.isRealFeed = true;
+        this.reanchorSyntheticSubTimeframes(state, price);
+      }
+    } catch {}
+
+    // 2. Fetch Binance historical OHLCV for crypto
+    for (const sym of cryptoSymbols) {
+      const state = this.assets.get(sym);
+      if (!state) continue;
+      await Promise.allSettled(
+        realTimeframes.map(async (tf) => {
+          const candles = await fetchBinanceKlines(sym, tf, 160);
+          if (candles && candles.length > 1) {
+            const dec = state.asset.decimalPlaces;
+            const formatted = candles.map((c) => ({
+              time: c.time,
+              open: Number(c.open.toFixed(dec)),
+              high: Number(c.high.toFixed(dec)),
+              low: Number(c.low.toFixed(dec)),
+              close: Number(c.close.toFixed(dec)),
+              volume: Number(c.volume.toFixed(2)),
+            }));
+            const last = formatted[formatted.length - 1];
+            state.timeframeCandles.set(tf, formatted.slice(0, -1));
+            state.timeframeCurrentCandle.set(tf, { ...last });
+            state.asset.currentPrice = last.close;
+            state.asset.isRealFeed = true;
+          }
+        })
+      );
+    }
+
+    // 3. Fetch Yahoo Finance historical OHLCV for Forex, Commodities & Indices
+    const yahooAssets = Object.keys(YAHOO_SYMBOL_MAP);
+    for (const assetId of yahooAssets) {
+      const state = this.assets.get(assetId);
+      if (!state) continue;
+      await Promise.allSettled(
+        realTimeframes.map(async (tf) => {
+          const res = await fetchYahooCandles(assetId, tf, state.asset.decimalPlaces);
+          if (res && res.candles.length > 1) {
+            const last = res.candles[res.candles.length - 1];
+            state.timeframeCandles.set(tf, res.candles.slice(0, -1));
+            state.timeframeCurrentCandle.set(tf, { ...last });
+            const livePrice = res.currentPrice ?? last.close;
+            state.asset.currentPrice = livePrice;
+            if (typeof res.change24h === 'number') {
+              state.asset.change24h = res.change24h;
+            }
+            state.asset.isRealFeed = true;
+            if (tf === 60) {
+              this.reanchorSyntheticSubTimeframes(state, livePrice);
+            }
+          }
+        })
+      );
+    }
+
+    console.log('✅ [MarketEngine] Hydrated real historical OHLCV candles (1m..1d) & volumes');
+    this.emit('payouts_epoch_updated', this.getAssets());
   }
 
   private fourHourTimer?: NodeJS.Timeout;
@@ -351,9 +489,19 @@ export class MarketEngine extends EventEmitter {
     this.emit('payouts_epoch_updated', this.getAssets());
   }
 
+  private historyRefreshTimer: NodeJS.Timeout | null = null;
+
   public start() {
     this.binanceFeed.start();
+    this.yahooFeed.start();
+    this.hydrateHistoricalCandles().catch(() => {});
     this.update4HourPayouts(true);
+
+    if (!this.historyRefreshTimer) {
+      this.historyRefreshTimer = setInterval(() => {
+        this.hydrateHistoricalCandles().catch(() => {});
+      }, 5 * 60 * 1000);
+    }
 
     if (!this.intervalTimer) {
       this.intervalTimer = setInterval(() => {
@@ -385,6 +533,11 @@ export class MarketEngine extends EventEmitter {
   }
 
   public stop() {
+    this.yahooFeed.stop();
+    if (this.historyRefreshTimer) {
+      clearInterval(this.historyRefreshTimer);
+      this.historyRefreshTimer = null;
+    }
     if (this.intervalTimer) {
       clearInterval(this.intervalTimer);
       this.intervalTimer = null;
@@ -399,7 +552,10 @@ export class MarketEngine extends EventEmitter {
     const nowSeconds = Math.floor(Date.now() / 1000);
 
     for (const state of this.assets.values()) {
-      if (state.asset.isRealFeed && this.binanceFeed.getConnected()) {
+      if (state.asset.category === 'crypto' && state.asset.isRealFeed && this.binanceFeed.getConnected()) {
+        continue;
+      }
+      if (state.asset.category !== 'crypto' && this.yahooFeed.isAssetLive(state.asset.id)) {
         continue;
       }
 
@@ -408,8 +564,9 @@ export class MarketEngine extends EventEmitter {
 
       const delta = (Math.random() - 0.498) * volatility * 0.7;
       const newPrice = Number(Math.max(0.0001, asset.currentPrice + delta).toFixed(dec));
+      const tickVol = Math.max(5, Math.round((Math.abs(delta) / Math.max(newPrice, 0.0001)) * 500000 + Math.random() * 25));
 
-      this.applyTick(state, newPrice, nowSeconds);
+      this.applyTick(state, newPrice, nowSeconds, tickVol);
 
       const tick: Tick = {
         assetId: asset.id,
