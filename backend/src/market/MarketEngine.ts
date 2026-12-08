@@ -180,8 +180,8 @@ export class MarketEngine extends EventEmitter {
       { id: 'NZDUSD_OTC', name: 'NZD/USD (OTC)', category: 'forex', payout: 99, basePrice: 0.59600, decimalPlaces: 5, volatility: 0.00015 },
 
       // Commodities - Fixed 99% Return
-      { id: 'GOLD_OTC', name: 'Gold XAU/USD (OTC)', category: 'commodities', payout: 99, basePrice: 2748.80, decimalPlaces: 2, volatility: 0.65 },
-      { id: 'SILVER_OTC', name: 'Silver XAG/USD (OTC)', category: 'commodities', payout: 99, basePrice: 33.65, decimalPlaces: 2, volatility: 0.03 },
+      { id: 'GOLD_OTC', name: 'Gold XAU/USD (OTC)', category: 'commodities', payout: 99, basePrice: 3780.00, decimalPlaces: 2, volatility: 0.65 },
+      { id: 'SILVER_OTC', name: 'Silver XAG/USD (OTC)', category: 'commodities', payout: 99, basePrice: 45.65, decimalPlaces: 2, volatility: 0.03 },
       { id: 'BRENT_OTC', name: 'Crude Oil Brent (OTC)', category: 'commodities', payout: 99, basePrice: 73.20, decimalPlaces: 2, volatility: 0.06 },
 
       // Stock Market Indices - Fixed 99% Return

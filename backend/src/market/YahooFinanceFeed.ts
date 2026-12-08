@@ -19,6 +19,30 @@ export const YAHOO_SYMBOL_MAP: Record<string, string> = {
   NAS100_OTC: '^NDX',
 };
 
+const SPOT_METAL_API: Record<string, string> = {
+  GOLD_OTC: 'https://api.gold-api.com/price/XAU',
+  SILVER_OTC: 'https://api.gold-api.com/price/XAG',
+};
+
+const spotMetalOffsetCache = new Map<string, number>();
+
+async function fetchSpotMetalPrice(assetId: string): Promise<number | null> {
+  const url = SPOT_METAL_API[assetId];
+  if (!url) return null;
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4500);
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timeout);
+    if (!res.ok) return null;
+    const json = (await res.json()) as any;
+    const p = Number(json?.price);
+    return !isNaN(p) && p > 0 ? p : null;
+  } catch {
+    return null;
+  }
+}
+
 const YAHOO_TF_PARAMS: Record<number, { interval: string; range: string; aggregateHours?: number }> = {
   60: { interval: '1m', range: '1d' },
   300: { interval: '5m', range: '5d' },
@@ -116,10 +140,28 @@ export async function fetchYahooCandles(
     }
 
     const meta = result.meta || {};
-    const regularPrice =
+    let regularPrice =
       typeof meta.regularMarketPrice === 'number' && !isNaN(meta.regularMarketPrice)
         ? Number(meta.regularMarketPrice.toFixed(decimalPlaces))
         : undefined;
+
+    // Align Futures (GC=F / SI=F) historical OHLC candles to exact Spot Metal (XAU/USD, XAG/USD) price
+    if (SPOT_METAL_API[assetId] && finalCandles.length > 0) {
+      const spotPrice = await fetchSpotMetalPrice(assetId);
+      const refFuturesPrice = regularPrice ?? finalCandles[finalCandles.length - 1].close;
+      if (spotPrice !== null && refFuturesPrice > 0) {
+        const offset = spotPrice - refFuturesPrice;
+        spotMetalOffsetCache.set(assetId, offset);
+        for (const c of finalCandles) {
+          c.open = Number((c.open + offset).toFixed(decimalPlaces));
+          c.high = Number((c.high + offset).toFixed(decimalPlaces));
+          c.low = Number((c.low + offset).toFixed(decimalPlaces));
+          c.close = Number((c.close + offset).toFixed(decimalPlaces));
+        }
+        regularPrice = Number(spotPrice.toFixed(decimalPlaces));
+      }
+    }
+
     const prevClose =
       typeof meta.chartPreviousClose === 'number' && meta.chartPreviousClose > 0
         ? meta.chartPreviousClose
@@ -129,7 +171,7 @@ export async function fetchYahooCandles(
 
     const change24h =
       regularPrice !== undefined && prevClose !== undefined
-        ? Number((((regularPrice - prevClose) / prevClose) * 100).toFixed(2))
+        ? Number((((regularPrice - (prevClose + (spotMetalOffsetCache.get(assetId) || 0))) / (prevClose + (spotMetalOffsetCache.get(assetId) || 0))) * 100).toFixed(2))
         : undefined;
 
     return {
@@ -192,13 +234,27 @@ export class YahooFinanceFeed extends EventEmitter {
             const json = (await res.json()) as any;
             const result = json?.chart?.result?.[0];
             const meta = result?.meta;
-            const price = meta?.regularMarketPrice;
+            let price = meta?.regularMarketPrice;
             if (typeof price !== 'number' || isNaN(price) || price <= 0) return;
 
+            if (SPOT_METAL_API[assetId]) {
+              const spotPrice = await fetchSpotMetalPrice(assetId);
+              if (spotPrice !== null) {
+                spotMetalOffsetCache.set(assetId, spotPrice - price);
+                price = spotPrice;
+              } else {
+                const cachedOffset = spotMetalOffsetCache.get(assetId);
+                if (typeof cachedOffset === 'number') {
+                  price = price + cachedOffset;
+                }
+              }
+            }
+
             const prevClose = meta?.chartPreviousClose || meta?.previousClose;
+            const adjPrevClose = prevClose ? prevClose + (spotMetalOffsetCache.get(assetId) || 0) : undefined;
             const change24h =
-              typeof prevClose === 'number' && prevClose > 0
-                ? Number((((price - prevClose) / prevClose) * 100).toFixed(2))
+              typeof adjPrevClose === 'number' && adjPrevClose > 0
+                ? Number((((price - adjPrevClose) / adjPrevClose) * 100).toFixed(2))
                 : undefined;
 
             const volumes: Array<number | null> = result?.indicators?.quote?.[0]?.volume || [];
