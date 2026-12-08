@@ -5,6 +5,21 @@ import { AdminManager } from '../admin/AdminManager.js';
 import { OrderDirection, Trade, UserAccount, LeaderboardTrader, CurrencyCode, RiskSettings } from '../types.js';
 import { SupabaseDb } from '../db/supabase.js';
 
+const CURRENCY_RATES_AGAINST_USD: Record<CurrencyCode, number> = {
+  USD: 1.0,
+  INR: 95.0,
+  EUR: 0.95,
+  GBP: 0.80,
+  BRL: 6.10,
+  IDR: 16200.0,
+  JPY: 158.0,
+  NGN: 1750.0,
+  TRY: 36.50,
+  AED: 3.67,
+  CAD: 1.44,
+  AUD: 1.56,
+};
+
 export class SettlementEngine extends EventEmitter {
   private activeTrades: Map<string, Trade> = new Map();
   private tradeHistory: Trade[] = [];
@@ -173,8 +188,33 @@ export class SettlementEngine extends EventEmitter {
     const targetId = userId || this.currentUserId;
     const user = this.adminManager.getUser(targetId);
     if (user) {
-      user.currency = currency;
-      this.adminManager.persistUser(user);
+      const oldCurrency: CurrencyCode = user.currency || 'INR';
+      if (oldCurrency !== currency) {
+        const oldRate = CURRENCY_RATES_AGAINST_USD[oldCurrency] || 1.0;
+        const newRate = CURRENCY_RATES_AGAINST_USD[currency] || 1.0;
+        const factor = newRate / oldRate;
+
+        user.realBalance = Number((user.realBalance * factor).toFixed(2));
+        user.demoBalance = Number((user.demoBalance * factor).toFixed(2));
+        if (user.requiredDepositTurnover) {
+          user.requiredDepositTurnover = Number((user.requiredDepositTurnover * factor).toFixed(2));
+        }
+        if (user.completedDepositTurnover) {
+          user.completedDepositTurnover = Number((user.completedDepositTurnover * factor).toFixed(2));
+        }
+        if (user.lockedBonusBalance) {
+          user.lockedBonusBalance = Number((user.lockedBonusBalance * factor).toFixed(2));
+        }
+        if (user.requiredBonusTurnover) {
+          user.requiredBonusTurnover = Number((user.requiredBonusTurnover * factor).toFixed(2));
+        }
+        if (user.completedBonusTurnover) {
+          user.completedBonusTurnover = Number((user.completedBonusTurnover * factor).toFixed(2));
+        }
+        user.currency = currency;
+        user.vipLevel = AdminManager.calculateVipLevel(user.realBalance, user.currency);
+        this.adminManager.persistUser(user);
+      }
       return { ...user };
     }
     return this.getAccount(targetId);
@@ -331,7 +371,8 @@ export class SettlementEngine extends EventEmitter {
       }
       // Alex Rivera is purely a test/sandbox account; only real trader accounts reflect in platform admin metrics
       if (user.id !== 'usr_quotex_vip_99') {
-        const volumeUSD = user.currency === 'INR' ? tradeAmount / 95 : tradeAmount;
+        const rate = CURRENCY_RATES_AGAINST_USD[user.currency || 'INR'] || 1.0;
+        const volumeUSD = tradeAmount / rate;
         this.adminManager.recordTradeVolume(volumeUSD);
       }
     }

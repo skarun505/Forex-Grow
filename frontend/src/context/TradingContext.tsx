@@ -2,7 +2,7 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import confetti from 'canvas-confetti';
 import { Asset, Candle, OrderDirection, Trade, UserAccount, WSClientAction, WSServerAction, Sentiment, LeaderboardTrader, CurrencyCode, TimeframeInterval, TIMEFRAME_SECONDS, Theme } from '../types';
 import { sounds } from '../utils/audio';
-import { formatCurrency } from '../utils/currency';
+import { formatCurrency, CURRENCY_CONFIGS } from '../utils/currency';
 import { getWsUrl, apiUrl } from '../utils/api';
 
 export interface ChartIndicators {
@@ -555,7 +555,10 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
                   if (sess) currentSessionCurrency = sess;
                 } catch {}
 
-                const effCurr = currentSessionCurrency || action.currency || prev.currency || 'INR';
+                const effCurr = action.currency || currentSessionCurrency || prev.currency || 'INR';
+                try {
+                  sessionStorage.setItem('quotex_session_currency', effCurr);
+                } catch {}
                 const effVip = calculateVipLevel(action.realBalance, effCurr);
 
                 const updated = {
@@ -811,7 +814,24 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       sessionStorage.setItem('quotex_session_currency', currency);
     } catch {}
-    setAccount((prev) => ({ ...prev, currency }));
+    setAccount((prev) => {
+      const oldCurr = prev.currency || 'INR';
+      if (oldCurr === currency) return prev;
+      const oldRate = CURRENCY_CONFIGS[oldCurr]?.rateAgainstUSD || 1.0;
+      const newRate = CURRENCY_CONFIGS[currency]?.rateAgainstUSD || 1.0;
+      const factor = newRate / oldRate;
+      return {
+        ...prev,
+        currency,
+        realBalance: Number((prev.realBalance * factor).toFixed(2)),
+        demoBalance: Number((prev.demoBalance * factor).toFixed(2)),
+        requiredDepositTurnover: prev.requiredDepositTurnover ? Number((prev.requiredDepositTurnover * factor).toFixed(2)) : prev.requiredDepositTurnover,
+        completedDepositTurnover: prev.completedDepositTurnover ? Number((prev.completedDepositTurnover * factor).toFixed(2)) : prev.completedDepositTurnover,
+        lockedBonusBalance: prev.lockedBonusBalance ? Number((prev.lockedBonusBalance * factor).toFixed(2)) : prev.lockedBonusBalance,
+        requiredBonusTurnover: prev.requiredBonusTurnover ? Number((prev.requiredBonusTurnover * factor).toFixed(2)) : prev.requiredBonusTurnover,
+        completedBonusTurnover: prev.completedBonusTurnover ? Number((prev.completedBonusTurnover * factor).toFixed(2)) : prev.completedBonusTurnover,
+      };
+    });
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       const msg: WSClientAction = {
         type: 'SWITCH_CURRENCY',

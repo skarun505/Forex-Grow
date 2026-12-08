@@ -2499,6 +2499,12 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
               realBalance: updated.realBalance,
               activeAccountType: updated.activeAccountType,
               currency: updated.currency,
+              vipLevel: updated.vipLevel,
+              requiredDepositTurnover: updated.requiredDepositTurnover,
+              completedDepositTurnover: updated.completedDepositTurnover,
+              lockedBonusBalance: updated.lockedBonusBalance,
+              requiredBonusTurnover: updated.requiredBonusTurnover,
+              completedBonusTurnover: updated.completedBonusTurnover,
             });
           }
           break;
@@ -2516,6 +2522,12 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
               realBalance: updated.realBalance,
               activeAccountType: updated.activeAccountType,
               currency: updated.currency,
+              vipLevel: updated.vipLevel,
+              requiredDepositTurnover: updated.requiredDepositTurnover,
+              completedDepositTurnover: updated.completedDepositTurnover,
+              lockedBonusBalance: updated.lockedBonusBalance,
+              requiredBonusTurnover: updated.requiredBonusTurnover,
+              completedBonusTurnover: updated.completedBonusTurnover,
             });
           }
           break;
@@ -2533,6 +2545,12 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
               realBalance: updated.realBalance,
               activeAccountType: updated.activeAccountType,
               currency: updated.currency,
+              vipLevel: updated.vipLevel,
+              requiredDepositTurnover: updated.requiredDepositTurnover,
+              completedDepositTurnover: updated.completedDepositTurnover,
+              lockedBonusBalance: updated.lockedBonusBalance,
+              requiredBonusTurnover: updated.requiredBonusTurnover,
+              completedBonusTurnover: updated.completedBonusTurnover,
             });
           }
           break;

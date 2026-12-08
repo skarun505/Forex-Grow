@@ -211,7 +211,7 @@ export const TradesDrawer: React.FC<TradesDrawerProps> = ({ isMobileOpen, onClos
                             <span className={`text-[10px] font-mono ${
                               isLight ? 'text-slate-500' : 'text-gray-400'
                             }`}>
-                              {formatCurrency(trade.amount, account.currency)}
+                              {formatCurrency(trade.amount, trade.currency || account.currency)}
                             </span>
                           </div>
                           <div className={`text-[11px] font-mono ${
@@ -234,8 +234,8 @@ export const TradesDrawer: React.FC<TradesDrawerProps> = ({ isMobileOpen, onClos
                           }`}
                         >
                           {isCurrentWinning
-                            ? `+${formatCurrency(trade.amount * (trade.payout / 100), account.currency)}`
-                            : formatCurrency(0, account.currency)}
+                            ? `+${formatCurrency(trade.amount * (trade.payout / 100), trade.currency || account.currency)}`
+                            : formatCurrency(0, trade.currency || account.currency)}
                         </div>
                       </div>
                     </div>
@@ -268,7 +268,7 @@ export const TradesDrawer: React.FC<TradesDrawerProps> = ({ isMobileOpen, onClos
                 const tie = trade.status === 'TIE';
                 const tradeAsset = assets.find((a) => a.id === trade.assetId);
                 const dec = tradeAsset?.decimalPlaces ?? 4;
-                const activeCurrency = account.currency || trade.currency || 'INR';
+                const activeCurrency = trade.currency || account.currency || 'INR';
                 const tradeTime = new Date(trade.openTime || (trade as any).entryTime || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
                 return (
