@@ -158,6 +158,11 @@ export interface UserAccount {
   };
   status: 'ACTIVE' | 'FROZEN';
   totalTrades: number;
+  requiredDepositTurnover?: number;
+  completedDepositTurnover?: number;
+  lockedBonusBalance?: number;
+  requiredBonusTurnover?: number;
+  completedBonusTurnover?: number;
   totalDepositedUSD: number;
   createdAt?: number;
   createdBy?: string;
@@ -190,7 +195,7 @@ export interface Transaction {
   amountUSD?: number;
   currency: CurrencyCode;
   method: string;
-  paymentRail?: 'UPI' | 'BANK';
+  paymentRail?: 'UPI' | 'BANK' | 'CRYPTO';
   address?: string;
   promoCode?: string;
   status: TransactionStatus;
@@ -275,7 +280,7 @@ export type WSServerAction =
   | { type: 'SENTIMENT_UPDATE'; sentiment: Sentiment }
   | { type: 'TRADE_OPENED'; trade: Trade; newBalance: number }
   | { type: 'TRADE_SETTLED'; trade: Trade; newBalance: number }
-  | { type: 'BALANCE_UPDATE'; userId?: string; demoBalance: number; realBalance: number; activeAccountType?: 'DEMO' | 'REAL'; currency?: CurrencyCode; vipLevel?: 'STANDARD' | 'PRO' | 'VIP'; isKycVerified?: boolean; kycStatus?: 'NOT_SUBMITTED' | 'PENDING' | 'APPROVED' | 'REJECTED' }
+  | { type: 'BALANCE_UPDATE'; userId?: string; demoBalance: number; realBalance: number; activeAccountType?: 'DEMO' | 'REAL'; currency?: CurrencyCode; vipLevel?: 'STANDARD' | 'PRO' | 'VIP'; isKycVerified?: boolean; kycStatus?: 'NOT_SUBMITTED' | 'PENDING' | 'APPROVED' | 'REJECTED'; requiredDepositTurnover?: number; completedDepositTurnover?: number; lockedBonusBalance?: number; requiredBonusTurnover?: number; completedBonusTurnover?: number }
   | { type: 'TRANSACTION_SUCCESS'; userId?: string; message: string; demoBalance: number; realBalance: number }
   | { type: 'ASSETS_UPDATE'; assets: Asset[] }
   | { type: 'LEADERBOARD_UPDATE'; leaderboard: LeaderboardTrader[] }

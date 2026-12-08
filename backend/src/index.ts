@@ -755,13 +755,28 @@ app.post('/api/payment/deposit-proof', securityFirewall.getCashierRateLimiter(),
   }
 
   if (finalAmount <= 0) return res.status(400).json({ error: 'Invalid deposit amount' });
+  const minDepositRequired = txnCurrency === 'INR' ? 950 : 10;
+  if (finalAmount < minDepositRequired) {
+    return res.status(400).json({
+      error: `Minimum deposit is ${txnCurrency === 'INR' ? '₹950 ($10)' : '$10 (₹950)'}.`,
+    });
+  }
+  const amountInINR = txnCurrency === 'INR' ? finalAmount : finalAmount * USD_INR_RATE;
+  const isCrypto = paymentRail === 'CRYPTO';
+  if (isCrypto && amountInINR <= 100000) {
+    return res.status(400).json({
+      error: 'VIP Crypto Deposit (USDT TRC20/BEP20) is unlocked only for deposits above ₹1,00,000 (~$1,053).',
+    });
+  }
   if (!utrNumber || utrNumber.trim().length < 4) {
-    return res.status(400).json({ error: 'Please enter a valid 12-digit UPI / Bank Transaction UTR Reference number' });
+    return res.status(400).json({ error: 'Please enter a valid 12-digit UPI / Bank / TxHash Reference number' });
   }
 
   const activeSettings = adminManager.getPaymentSettings();
   const isBank = paymentRail === 'BANK';
-  const methodLabel = isBank 
+  const methodLabel = isCrypto
+    ? `VIP Crypto Deposit (${bankDetails?.network || 'USDT TRC20'})`
+    : isBank
     ? `Bank Transfer (${activeSettings.bankName} - A/C ${activeSettings.accountNumber})`
     : `UPI Transfer (${activeSettings.upiId})`;
 
@@ -774,7 +789,7 @@ app.post('/api/payment/deposit-proof', securityFirewall.getCashierRateLimiter(),
     amountUSD: finalUSD,
     currency: txnCurrency,
     method: methodLabel,
-    paymentRail: isBank ? 'BANK' : 'UPI',
+    paymentRail: isCrypto ? 'CRYPTO' : isBank ? 'BANK' : 'UPI',
     promoCode: promoCode || undefined,
     status: 'PENDING',
     utrNumber: utrNumber.trim(),
@@ -839,10 +854,39 @@ app.post('/api/payment/withdraw-request', securityFirewall.getCashierRateLimiter
   const enteredUSD = Number(amountUSD) || (user.currency === 'INR' ? enteredAmount / USD_INR_RATE : enteredAmount);
 
   if (enteredAmount <= 0) return res.status(400).json({ error: 'Invalid withdrawal amount' });
-  
-  if (user.realBalance < enteredAmount) {
-    return res.status(400).json({ 
-      error: `Insufficient real live balance. You have ${user.currency} ${user.realBalance.toLocaleString()} available to withdraw. Only real funds can be withdrawn.` 
+
+  const minWithdrawalRequired = user.currency === 'INR' ? 2500 : Number((2500 / USD_INR_RATE).toFixed(2));
+  if (enteredAmount < minWithdrawalRequired) {
+    return res.status(400).json({
+      error: `Minimum withdrawal is ₹2,500 (~$${(2500 / USD_INR_RATE).toFixed(2)}).`,
+    });
+  }
+
+  const withdrawAmountINR = user.currency === 'INR' ? enteredAmount : enteredAmount * USD_INR_RATE;
+  if (payoutMethod === 'CRYPTO' && withdrawAmountINR <= 100000) {
+    return res.status(400).json({
+      error: 'VIP Crypto Withdrawal (USDT) is unlocked only for amounts above ₹1,00,000 (~$1,053).',
+    });
+  }
+
+  // 1x Deposit Turnover Gate
+  const reqDepTurnover = user.requiredDepositTurnover || 0;
+  const compDepTurnover = user.completedDepositTurnover || 0;
+  if (reqDepTurnover > 0 && compDepTurnover < reqDepTurnover) {
+    const remaining = Number((reqDepTurnover - compDepTurnover).toFixed(2));
+    return res.status(400).json({
+      error: `1x Deposit Turnover incomplete. Trade ${user.currency} ${remaining.toLocaleString()} more on your REAL account before withdrawing.`,
+    });
+  }
+
+  // 3x Bonus Wagering Lock Gate
+  const lockedBonus = user.lockedBonusBalance || 0;
+  const withdrawableBalance = Math.max(0, Number((user.realBalance - lockedBonus).toFixed(2)));
+  if (enteredAmount > withdrawableBalance) {
+    return res.status(400).json({
+      error: lockedBonus > 0
+        ? `Withdrawable balance is ${user.currency} ${withdrawableBalance.toLocaleString()} (${user.currency} ${lockedBonus.toLocaleString()} bonus is locked until 3x wagering is completed).`
+        : `Insufficient real live balance. You have ${user.currency} ${user.realBalance.toLocaleString()} available to withdraw. Only real funds can be withdrawn.`,
     });
   }
 
@@ -852,7 +896,9 @@ app.post('/api/payment/withdraw-request', securityFirewall.getCashierRateLimiter
 
   const payoutRef = `FG-WDR-${Math.floor(100000 + Math.random() * 900000)}`;
   let methodDesc = 'Bank Transfer / UPI Payout';
-  if (payoutMethod === 'UPI' && bankDetails?.upiId) {
+  if (payoutMethod === 'CRYPTO' && bankDetails?.walletAddress) {
+    methodDesc = `VIP Crypto Payout (${bankDetails.network || 'USDT TRC20'}: ${bankDetails.walletAddress})`;
+  } else if (payoutMethod === 'UPI' && bankDetails?.upiId) {
     methodDesc = `UPI Payout (${bankDetails.upiId})`;
   } else if (bankDetails?.accountNumber) {
     methodDesc = `Bank Transfer (${bankDetails.bankName || 'Bank'} A/C: ${bankDetails.accountNumber} IFSC: ${bankDetails.ifsc})`;
@@ -932,7 +978,13 @@ app.post('/api/payment/novupay/webhook', (req, res) => {
 
   const totalCredited = amount + bonus;
   user.realBalance = Number((user.realBalance + totalCredited).toFixed(2));
+  user.requiredDepositTurnover = Number(((user.requiredDepositTurnover || 0) + amount).toFixed(2));
+  if (bonus > 0) {
+    user.lockedBonusBalance = Number(((user.lockedBonusBalance || 0) + bonus).toFixed(2));
+    user.requiredBonusTurnover = Number(((user.requiredBonusTurnover || 0) + bonus * 3).toFixed(2));
+  }
   user.totalDepositedUSD = Number((user.totalDepositedUSD + amount).toFixed(2));
+  adminManager.persistUser(user);
 
   // Record verified NovuPay transaction in system ledger
   const refCode = transactionId || `NP-TXN-${Math.floor(Math.random() * 900000 + 100000)}`;
@@ -955,6 +1007,11 @@ app.post('/api/payment/novupay/webhook', (req, res) => {
     realBalance: user.realBalance,
     activeAccountType: user.activeAccountType,
     currency: user.currency,
+    requiredDepositTurnover: user.requiredDepositTurnover,
+    completedDepositTurnover: user.completedDepositTurnover,
+    lockedBonusBalance: user.lockedBonusBalance,
+    requiredBonusTurnover: user.requiredBonusTurnover,
+    completedBonusTurnover: user.completedBonusTurnover,
   });
 
   sendToUser(user.id, {
@@ -2237,6 +2294,11 @@ settlementEngine.on('balance_updated', (data) => {
       realBalance: data.realBalance,
       activeAccountType: data.activeAccountType,
       currency: data.currency,
+      requiredDepositTurnover: data.requiredDepositTurnover,
+      completedDepositTurnover: data.completedDepositTurnover,
+      lockedBonusBalance: data.lockedBonusBalance,
+      requiredBonusTurnover: data.requiredBonusTurnover,
+      completedBonusTurnover: data.completedBonusTurnover,
     });
   }
 });

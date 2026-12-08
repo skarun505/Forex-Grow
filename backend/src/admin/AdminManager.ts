@@ -1346,25 +1346,41 @@ export class AdminManager extends EventEmitter {
     const USD_INR_RATE = 95.0;
     const user = this.users.get(tx.userId);
     if (user && tx.type === 'DEPOSIT') {
-      let creditedInTxCurrency = tx.amount;
+      let principalInTxCurrency = tx.amount;
+      let bonusInTxCurrency = 0;
+
       if (tx.promoCode) {
         const usdEquiv = tx.amountUSD || (tx.currency === 'INR' ? tx.amount / USD_INR_RATE : tx.amount);
-        const cpnRes = this.validateCoupon(tx.promoCode, usdEquiv);
+        const cpnRes = this.validateCoupon(tx.promoCode, usdEquiv, tx.currency === 'USD' ? 'USD' : 'INR');
         if (cpnRes.valid) {
-          const bonusInTxCurrency = tx.currency === 'INR' ? cpnRes.bonus * USD_INR_RATE : cpnRes.bonus;
-          creditedInTxCurrency += bonusInTxCurrency;
+          bonusInTxCurrency = tx.currency === 'INR' ? cpnRes.bonus * USD_INR_RATE : cpnRes.bonus;
+          const couponObj = this.coupons.find((c) => c.code === tx.promoCode?.trim().toUpperCase());
+          if (couponObj) {
+            couponObj.usageCount += 1;
+            this.saveLocalCoupons();
+            SupabaseDb.saveCoupon(couponObj);
+          }
         }
       }
 
-      // Convert creditedInTxCurrency to match user's current wallet currency
-      let finalCredited = creditedInTxCurrency;
+      // Convert principal & bonus to match user's current wallet currency
+      let principalUser = principalInTxCurrency;
+      let bonusUser = bonusInTxCurrency;
       if (user.currency === 'INR' && tx.currency === 'USD') {
-        finalCredited = Number((creditedInTxCurrency * USD_INR_RATE).toFixed(2));
+        principalUser = Number((principalInTxCurrency * USD_INR_RATE).toFixed(2));
+        bonusUser = Number((bonusInTxCurrency * USD_INR_RATE).toFixed(2));
       } else if (user.currency === 'USD' && tx.currency === 'INR') {
-        finalCredited = Number((creditedInTxCurrency / USD_INR_RATE).toFixed(2));
+        principalUser = Number((principalInTxCurrency / USD_INR_RATE).toFixed(2));
+        bonusUser = Number((bonusInTxCurrency / USD_INR_RATE).toFixed(2));
       }
 
-      user.realBalance = Number((user.realBalance + finalCredited).toFixed(2));
+      user.realBalance = Number((user.realBalance + principalUser + bonusUser).toFixed(2));
+      // 1x Deposit Turnover + 3x Bonus Wagering Rule
+      user.requiredDepositTurnover = Number(((user.requiredDepositTurnover || 0) + principalUser).toFixed(2));
+      if (bonusUser > 0) {
+        user.lockedBonusBalance = Number(((user.lockedBonusBalance || 0) + bonusUser).toFixed(2));
+        user.requiredBonusTurnover = Number(((user.requiredBonusTurnover || 0) + bonusUser * 3).toFixed(2));
+      }
       user.vipLevel = AdminManager.calculateVipLevel(user.realBalance, user.currency);
       const usdAdded = tx.amountUSD || (tx.currency === 'INR' ? tx.amount / USD_INR_RATE : tx.amount);
       user.totalDepositedUSD = Number((user.totalDepositedUSD + usdAdded).toFixed(2));

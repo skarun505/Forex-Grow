@@ -25,7 +25,8 @@ import {
   RefreshCw,
   Lock,
   MessageCircle,
-  ShieldAlert
+  ShieldAlert,
+  ExternalLink
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
@@ -79,11 +80,13 @@ export const CashierModal: React.FC<CashierModalProps> = ({ isOpen, onClose, onO
     accountType: 'Current Account',
     branchName: 'Corporate Banking Branch',
     instructions: '1. Transfer funds via IMPS, NEFT, RTGS or UPI to the official company account above.\n2. Note down the 12-digit UTR / Reference number.\n3. Upload clear screenshot showing complete 12-digit UTR/Reference number for verification.',
-    minDepositINR: 500,
+    minDepositINR: 950,
   });
 
-  // Deposit Rail: UPI vs Direct Bank Account Transfer
-  const [depositRail, setDepositRail] = useState<'UPI' | 'BANK'>('UPI');
+  // Deposit Rail: UPI vs Direct Bank Account vs VIP Crypto (> ₹1,00,000)
+  const [depositRail, setDepositRail] = useState<'UPI' | 'BANK' | 'CRYPTO'>('UPI');
+  const [cryptoNetwork, setCryptoNetwork] = useState<'USDT (TRC20)' | 'USDT (BEP20)'>('USDT (TRC20)');
+  const [cryptoWalletAddress, setCryptoWalletAddress] = useState<string>('');
   const [copiedBankAcc, setCopiedBankAcc] = useState(false);
   const [copiedIfsc, setCopiedIfsc] = useState(false);
   const [copiedAllBank, setCopiedAllBank] = useState(false);
@@ -125,8 +128,8 @@ export const CashierModal: React.FC<CashierModalProps> = ({ isOpen, onClose, onO
   const savedBank = account.savedBankDetails;
   const isBankDetailsLocked = !!(savedBank?.isLocked || (savedBank?.accountNumber && savedBank?.accountNumber.trim()) || (savedBank?.upiId && savedBank?.upiId.trim()));
 
-  const [withdrawAmountInput, setWithdrawAmountInput] = useState<string>(Math.round(20 * curr.rateAgainstUSD).toString());
-  const [withdrawType, setWithdrawType] = useState<'UPI' | 'BANK'>('UPI');
+  const [withdrawAmountInput, setWithdrawAmountInput] = useState<string>(Math.round(27 * curr.rateAgainstUSD).toString());
+  const [withdrawType, setWithdrawType] = useState<'UPI' | 'BANK' | 'CRYPTO'>('UPI');
   const [withdrawUpiId, setWithdrawUpiId] = useState(savedBank?.upiId || '');
   const [bankHolderName, setBankHolderName] = useState(savedBank?.accountHolderName || account.name || '');
   const [bankAccountNumber, setBankAccountNumber] = useState(savedBank?.accountNumber || '');
@@ -305,9 +308,23 @@ Deposit Amount: ${curr.symbol}${numericDeposit.toLocaleString()} (${account.curr
       setDepositError('Please enter a valid deposit amount');
       return;
     }
+    const minDepositLocal = account.currency === 'INR' ? 950 : Number((10 * curr.rateAgainstUSD / 1).toFixed(2));
+    if (depositAmountUSD < 10 && numericDeposit < minDepositLocal) {
+      setDepositError(`Minimum deposit is $10 (₹950). Please enter at least ${curr.symbol}${minDepositLocal}.`);
+      return;
+    }
+    const depositInINR = account.currency === 'INR' ? numericDeposit : depositAmountUSD * 95;
+    if (depositRail === 'CRYPTO' && depositInINR <= 100000) {
+      setDepositError('VIP Crypto Deposit (USDT TRC20/BEP20) is unlocked only for amounts above ₹1,00,000 (~$1,053).');
+      return;
+    }
     const finalUtr = utrNumber.trim();
-    if (!finalUtr || finalUtr.length < 6) {
-      setDepositError('Please enter your 12-digit transaction UTR / Reference number from your payment receipt');
+    if (!finalUtr || finalUtr.length < (depositRail === 'CRYPTO' ? 4 : 6)) {
+      setDepositError(
+        depositRail === 'CRYPTO'
+          ? 'Please enter the Crypto TxHash / Support Reference provided by our Support Team'
+          : 'Please enter your 12-digit transaction UTR / Reference number from your payment receipt'
+      );
       return;
     }
 
@@ -328,7 +345,9 @@ Deposit Amount: ${curr.symbol}${numericDeposit.toLocaleString()} (${account.curr
           proofImage: proofImage || undefined,
           promoCode: appliedPromo || undefined,
           paymentRail: depositRail,
-          bankDetails: depositRail === 'BANK' ? {
+          bankDetails: depositRail === 'CRYPTO' ? {
+            network: cryptoNetwork,
+          } : depositRail === 'BANK' ? {
             bankName: paymentSettings.bankName,
             holderName: paymentSettings.accountHolderName,
             accountNumber: paymentSettings.accountNumber,
@@ -377,6 +396,12 @@ Deposit Amount: ${curr.symbol}${numericDeposit.toLocaleString()} (${account.curr
   const numericWithdraw = Number(withdrawAmountInput) || 0;
   const withdrawAmountUSD = numericWithdraw / curr.rateAgainstUSD;
   const realBalanceLocal = account.realBalance;
+  const lockedBonusLocal = account.lockedBonusBalance || 0;
+  const withdrawableLocal = Math.max(0, Number((realBalanceLocal - lockedBonusLocal).toFixed(2)));
+  const reqDepTurnover = account.requiredDepositTurnover || 0;
+  const compDepTurnover = account.completedDepositTurnover || 0;
+  const reqBonusTurnover = account.requiredBonusTurnover || 0;
+  const compBonusTurnover = account.completedBonusTurnover || 0;
 
   const handleSubmitWithdrawal = async () => {
     if (!account.isKycVerified) {
@@ -388,12 +413,36 @@ Deposit Amount: ${curr.symbol}${numericDeposit.toLocaleString()} (${account.curr
       setWithdrawError('Please enter a valid withdrawal amount');
       return;
     }
-    if (account.realBalance < numericWithdraw) {
-      setWithdrawError(`Insufficient Real Live Balance. You have ${formatCurrency(account.realBalance, account.currency)} available to withdraw.`);
+    const minWithdrawLocal = account.currency === 'INR' ? 2500 : Number(((2500 / 95) * curr.rateAgainstUSD).toFixed(2));
+    if (numericWithdraw < minWithdrawLocal) {
+      setWithdrawError(`Minimum withdrawal is ₹2,500 (~${curr.symbol}${minWithdrawLocal}).`);
+      return;
+    }
+    if (reqDepTurnover > 0 && compDepTurnover < reqDepTurnover) {
+      const rem = Number((reqDepTurnover - compDepTurnover).toFixed(2));
+      setWithdrawError(`1x Deposit Turnover incomplete. Trade ${formatCurrency(rem, account.currency)} more on your REAL account first.`);
+      return;
+    }
+    if (numericWithdraw > withdrawableLocal) {
+      setWithdrawError(
+        lockedBonusLocal > 0
+          ? `Withdrawable balance is ${formatCurrency(withdrawableLocal, account.currency)} (${formatCurrency(lockedBonusLocal, account.currency)} bonus is locked until 3x wagering is completed).`
+          : `Insufficient Real Live Balance. You have ${formatCurrency(account.realBalance, account.currency)} available to withdraw.`
+      );
       return;
     }
 
-    if (withdrawType === 'UPI') {
+    const withdrawInINR = account.currency === 'INR' ? numericWithdraw : withdrawAmountUSD * 95;
+    if (withdrawType === 'CRYPTO') {
+      if (withdrawInINR <= 100000) {
+        setWithdrawError('VIP Crypto Withdrawal (USDT) is unlocked only for amounts above ₹1,00,000 (~$1,053).');
+        return;
+      }
+      if (!cryptoWalletAddress.trim() || cryptoWalletAddress.trim().length < 10) {
+        setWithdrawError('Please enter a valid USDT wallet address (at least 10 characters)');
+        return;
+      }
+    } else if (withdrawType === 'UPI') {
       if (!withdrawUpiId.trim() || !withdrawUpiId.includes('@')) {
         setWithdrawError('Please enter a valid UPI ID (e.g. yourname@okhdfcbank)');
         return;
@@ -417,13 +466,15 @@ Deposit Amount: ${curr.symbol}${numericDeposit.toLocaleString()} (${account.curr
           amount: numericWithdraw,
           amountUSD: withdrawAmountUSD,
           payoutMethod: withdrawType,
-          bankDetails: withdrawType === 'UPI' 
-            ? { upiId: withdrawUpiId.trim() } 
-            : { 
-                accountHolder: bankHolderName.trim(), 
-                accountNumber: bankAccountNumber.trim(), 
-                ifsc: bankIfsc.trim().toUpperCase(), 
-                bankName: bankName.trim() || 'Bank Transfer' 
+          bankDetails: withdrawType === 'CRYPTO'
+            ? { network: cryptoNetwork, walletAddress: cryptoWalletAddress.trim() }
+            : withdrawType === 'UPI'
+            ? { upiId: withdrawUpiId.trim() }
+            : {
+                accountHolder: bankHolderName.trim(),
+                accountNumber: bankAccountNumber.trim(),
+                ifsc: bankIfsc.trim().toUpperCase(),
+                bankName: bankName.trim() || 'Bank Transfer',
               },
         }),
       });
@@ -758,53 +809,84 @@ Deposit Amount: ${curr.symbol}${numericDeposit.toLocaleString()} (${account.curr
                   )}
                 </div>
 
-                {/* Step 2: Payment Method Rail (UPI vs Bank Account) */}
-                <div className="space-y-2">
-                  <label className={`text-xs font-bold block ${isLight ? 'text-slate-700' : 'text-gray-300'}`}>
-                    2. Select Payment Transfer Rail
-                  </label>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setDepositRail('UPI')}
-                      className={`p-3 rounded-2xl border text-xs font-black transition flex items-center space-x-2.5 text-left ${
-                        depositRail === 'UPI'
-                          ? 'bg-gradient-to-r from-emerald-500/20 to-teal-500/20 border-emerald-500 text-emerald-400 shadow-lg shadow-emerald-500/10'
-                          : isLight
-                          ? 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                          : 'bg-[#10141f] border-[#293246] text-gray-400 hover:text-white'
-                      }`}
-                    >
-                      <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0 text-emerald-400">
-                        <Smartphone className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <div className="font-bold">UPI Instant QR</div>
-                        <div className="text-[10px] font-normal opacity-75">GPay • PhonePe • Paytm</div>
-                      </div>
-                    </button>
+                {/* Step 2: Payment Method Rail (UPI vs Bank Account vs VIP Crypto > ₹1,00,000) */}
+                {(() => {
+                  const depositInINR = account.currency === 'INR' ? numericDeposit : depositAmountUSD * 95;
+                  const isCryptoUnlocked = depositInINR > 100000;
+                  return (
+                    <div className="space-y-2">
+                      <label className={`text-xs font-bold block ${isLight ? 'text-slate-700' : 'text-gray-300'}`}>
+                        2. Select Payment Transfer Rail
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setDepositRail('UPI')}
+                          className={`p-3 rounded-2xl border text-xs font-black transition flex items-center space-x-2.5 text-left ${
+                            depositRail === 'UPI'
+                              ? 'bg-gradient-to-r from-emerald-500/20 to-teal-500/20 border-emerald-500 text-emerald-400 shadow-lg shadow-emerald-500/10'
+                              : isLight
+                              ? 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                              : 'bg-[#10141f] border-[#293246] text-gray-400 hover:text-white'
+                          }`}
+                        >
+                          <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0 text-emerald-400">
+                            <Smartphone className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <div className="font-bold">UPI Instant QR</div>
+                            <div className="text-[10px] font-normal opacity-75">GPay • PhonePe • Paytm</div>
+                          </div>
+                        </button>
 
-                    <button
-                      type="button"
-                      onClick={() => setDepositRail('BANK')}
-                      className={`p-3 rounded-2xl border text-xs font-black transition flex items-center space-x-2.5 text-left ${
-                        depositRail === 'BANK'
-                          ? 'bg-gradient-to-r from-sky-500/20 to-indigo-500/20 border-sky-500 text-sky-400 shadow-lg shadow-sky-500/10'
-                          : isLight
-                          ? 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                          : 'bg-[#10141f] border-[#293246] text-gray-400 hover:text-white'
-                      }`}
-                    >
-                      <div className="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0 text-sky-400">
-                        <Building2 className="w-4 h-4" />
+                        <button
+                          type="button"
+                          onClick={() => setDepositRail('BANK')}
+                          className={`p-3 rounded-2xl border text-xs font-black transition flex items-center space-x-2.5 text-left ${
+                            depositRail === 'BANK'
+                              ? 'bg-gradient-to-r from-sky-500/20 to-indigo-500/20 border-sky-500 text-sky-400 shadow-lg shadow-sky-500/10'
+                              : isLight
+                              ? 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                              : 'bg-[#10141f] border-[#293246] text-gray-400 hover:text-white'
+                          }`}
+                        >
+                          <div className="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0 text-sky-400">
+                            <Building2 className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <div className="font-bold">Direct Bank Account</div>
+                            <div className="text-[10px] font-normal opacity-75">IMPS • NEFT • RTGS</div>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => isCryptoUnlocked && setDepositRail('CRYPTO')}
+                          disabled={!isCryptoUnlocked}
+                          className={`p-3 rounded-2xl border text-xs font-black transition flex items-center space-x-2.5 text-left ${
+                            !isCryptoUnlocked
+                              ? 'opacity-50 cursor-not-allowed border-dashed border-amber-500/30 bg-amber-500/5 text-gray-400'
+                              : depositRail === 'CRYPTO'
+                              ? 'bg-gradient-to-r from-amber-500/20 to-orange-500/20 border-amber-500 text-amber-400 shadow-lg shadow-amber-500/10'
+                              : isLight
+                              ? 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                              : 'bg-[#10141f] border-[#293246] text-gray-400 hover:text-white'
+                          }`}
+                        >
+                          <div className="w-8 h-8 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0 text-amber-400">
+                            {isCryptoUnlocked ? <CheckCircle2 className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+                          </div>
+                          <div>
+                            <div className="font-bold">VIP Crypto (USDT)</div>
+                            <div className="text-[10px] font-normal opacity-75">
+                              {isCryptoUnlocked ? 'TRC20 • BEP20 Unlocked' : 'Locked ≤ ₹1,00,000'}
+                            </div>
+                          </div>
+                        </button>
                       </div>
-                      <div>
-                        <div className="font-bold">Direct Bank Account</div>
-                        <div className="text-[10px] font-normal opacity-75">IMPS • NEFT • RTGS</div>
-                      </div>
-                    </button>
-                  </div>
-                </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Step 3A: UPI Instant QR View */}
                 {depositRail === 'UPI' && (
@@ -994,6 +1076,49 @@ Deposit Amount: ${curr.symbol}${numericDeposit.toLocaleString()} (${account.curr
                   </div>
                 )}
 
+                {/* Step 3C: VIP Crypto Deposit (> ₹1,00,000) */}
+                {depositRail === 'CRYPTO' && (
+                  <div className={`p-4 sm:p-5 rounded-2xl border space-y-3 animate-in fade-in duration-150 ${
+                    isLight ? 'bg-amber-50 border-amber-200' : 'bg-amber-500/5 border-amber-500/30'
+                  }`}>
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-black uppercase tracking-wider text-amber-400">
+                        3. VIP Crypto Desk ({cryptoNetwork})
+                      </span>
+                      <div className="flex items-center space-x-1.5">
+                        {(['USDT (TRC20)', 'USDT (BEP20)'] as const).map((net) => (
+                          <button
+                            key={net}
+                            type="button"
+                            onClick={() => setCryptoNetwork(net)}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-bold border ${
+                              cryptoNetwork === net
+                                ? 'bg-amber-500 text-slate-950 border-amber-500'
+                                : 'border-amber-500/30 text-amber-300'
+                            }`}
+                          >
+                            {net}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <p className={`text-xs leading-relaxed ${isLight ? 'text-slate-700' : 'text-gray-300'}`}>
+                      For VIP deposits above ₹1,00,000, coordinate directly with our Support Team on WhatsApp to receive the verified USDT settlement address, then submit your TxHash below.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const msg = `Hello Support Team! I want to make a VIP Crypto Deposit.\nTrader ID: ${account.id}\nName: ${account.name}\nAmount: ${curr.symbol}${numericDeposit.toLocaleString()} (${curr.code})\nNetwork: ${cryptoNetwork}`;
+                        window.open(`https://wa.me/919180169771?text=${encodeURIComponent(msg)}`, '_blank');
+                      }}
+                      className="w-full py-2.5 px-4 rounded-xl bg-[#25D366] hover:bg-[#20ba5a] text-slate-950 font-black text-xs flex items-center justify-center space-x-2 shadow-md transition"
+                    >
+                      <span>Ask Support Team on WhatsApp (+91 9180169771)</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 {/* Step 4: Enter UTR Number & Attach Screenshot Proof */}
                 <div className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${
                   isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#10141f] border-[#293246]'
@@ -1148,23 +1273,66 @@ Deposit Amount: ${curr.symbol}${numericDeposit.toLocaleString()} (${account.curr
                   </div>
                 )}
 
-                {/* Available Live Real Balance Display */}
-                <div className={`p-3 rounded-xl border flex items-center justify-between ${
+                {/* Available Live Real Balance & Withdrawable Display */}
+                <div className={`p-3 rounded-xl border space-y-2.5 ${
                   isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#10141f] border-[#293246]'
                 }`}>
-                  <div>
-                    <span className={`text-[11px] block ${isLight ? 'text-slate-500' : 'text-gray-400'}`}>
-                      Available Live Real Balance
-                    </span>
-                    <span className={`text-xl font-black mono-num ${isLight ? 'text-slate-900' : 'text-white'}`}>
-                      {curr.symbol}{realBalanceLocal.toLocaleString()}
-                    </span>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className={`text-[11px] block ${isLight ? 'text-slate-500' : 'text-gray-400'}`}>
+                        Withdrawable Real Balance
+                      </span>
+                      <span className={`text-xl font-black mono-num ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                        {curr.symbol}{withdrawableLocal.toLocaleString()}
+                      </span>
+                      {lockedBonusLocal > 0 && (
+                        <span className="block text-[10px] text-amber-400 font-semibold">
+                          Total: {curr.symbol}{realBalanceLocal.toLocaleString()} • Locked Bonus: {curr.symbol}{lockedBonusLocal.toLocaleString()}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-right">
+                      <span className="bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[10px] font-black px-2 py-0.5 rounded-lg">
+                        Min: ₹2,500
+                      </span>
+                    </div>
                   </div>
-                  <div className="text-right">
-                    <span className="bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[10px] font-black px-2 py-0.5 rounded-lg">
-                      Real Money Payout
-                    </span>
-                  </div>
+
+                  {/* 1x Deposit Turnover Progress Bar */}
+                  {reqDepTurnover > 0 && (
+                    <div className="space-y-1 pt-1 border-t border-white/5">
+                      <div className="flex items-center justify-between text-[10px] font-bold">
+                        <span className="text-gray-400">Deposit Turnover (1x Required)</span>
+                        <span className={compDepTurnover >= reqDepTurnover ? 'text-emerald-400' : 'text-amber-400'}>
+                          {curr.symbol}{Math.min(compDepTurnover, reqDepTurnover).toLocaleString()} / {curr.symbol}{reqDepTurnover.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-black/30 rounded-full overflow-hidden">
+                        <div
+                          style={{ width: `${Math.min(100, Math.round((compDepTurnover / reqDepTurnover) * 100))}%` }}
+                          className={`h-full transition-all ${compDepTurnover >= reqDepTurnover ? 'bg-emerald-500' : 'bg-amber-400'}`}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 3x Bonus Wagering Progress Bar */}
+                  {reqBonusTurnover > 0 && (
+                    <div className="space-y-1 pt-1 border-t border-white/5">
+                      <div className="flex items-center justify-between text-[10px] font-bold">
+                        <span className="text-gray-400">Bonus Wagering (3x Required)</span>
+                        <span className={compBonusTurnover >= reqBonusTurnover ? 'text-emerald-400' : 'text-sky-400'}>
+                          {curr.symbol}{Math.min(compBonusTurnover, reqBonusTurnover).toLocaleString()} / {curr.symbol}{reqBonusTurnover.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-black/30 rounded-full overflow-hidden">
+                        <div
+                          style={{ width: `${Math.min(100, Math.round((compBonusTurnover / reqBonusTurnover) * 100))}%` }}
+                          className={`h-full transition-all ${compBonusTurnover >= reqBonusTurnover ? 'bg-emerald-500' : 'bg-sky-400'}`}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Aadhaar KYC Required Warning if Unverified */}
@@ -1216,45 +1384,76 @@ Deposit Amount: ${curr.symbol}${numericDeposit.toLocaleString()} (${account.curr
                   </div>
                 </div>
 
-                {/* Payout Destination Selector: UPI or Bank Transfer */}
-                <div>
-                  <label className={`text-[11px] font-bold block mb-1 ${isLight ? 'text-slate-700' : 'text-gray-300'}`}>
-                    Select Payout Channel
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setWithdrawType('UPI')}
-                      className={`p-2.5 rounded-xl border text-left flex items-center space-x-2.5 transition ${
-                        withdrawType === 'UPI'
-                          ? 'border-emerald-500 bg-emerald-500/15 text-emerald-400 font-bold'
-                          : isLight ? 'border-slate-200 bg-slate-100 text-slate-700' : 'border-[#293246] bg-[#10141f] text-gray-400'
-                      }`}
-                    >
-                      <Smartphone className="w-4 h-4 text-emerald-500 shrink-0" />
-                      <div>
-                        <div className="text-xs font-black">UPI Payout</div>
-                        <div className="text-[10px] text-gray-400">Direct to UPI VPA</div>
-                      </div>
-                    </button>
+                {/* Payout Destination Selector: UPI, Bank Transfer, or VIP Crypto (> ₹1,00,000) */}
+                {(() => {
+                  const withdrawInINR = account.currency === 'INR' ? numericWithdraw : withdrawAmountUSD * 95;
+                  const isCryptoUnlocked = withdrawInINR > 100000;
+                  return (
+                    <div>
+                      <label className={`text-[11px] font-bold block mb-1 ${isLight ? 'text-slate-700' : 'text-gray-300'}`}>
+                        Select Payout Channel
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setWithdrawType('UPI')}
+                          className={`p-2.5 rounded-xl border text-left flex items-center space-x-2.5 transition ${
+                            withdrawType === 'UPI'
+                              ? 'border-emerald-500 bg-emerald-500/15 text-emerald-400 font-bold'
+                              : isLight ? 'border-slate-200 bg-slate-100 text-slate-700' : 'border-[#293246] bg-[#10141f] text-gray-400'
+                          }`}
+                        >
+                          <Smartphone className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <div>
+                            <div className="text-xs font-black">UPI Payout</div>
+                            <div className="text-[10px] text-gray-400">Direct to UPI VPA</div>
+                          </div>
+                        </button>
 
-                    <button
-                      type="button"
-                      onClick={() => setWithdrawType('BANK')}
-                      className={`p-2.5 rounded-xl border text-left flex items-center space-x-2.5 transition ${
-                        withdrawType === 'BANK'
-                          ? 'border-emerald-500 bg-emerald-500/15 text-emerald-400 font-bold'
-                          : isLight ? 'border-slate-200 bg-slate-100 text-slate-700' : 'border-[#293246] bg-[#10141f] text-gray-400'
-                      }`}
-                    >
-                      <Building2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                      <div>
-                        <div className="text-xs font-black">Bank Transfer</div>
-                        <div className="text-[10px] text-gray-400">IMPS / NEFT / RTGS</div>
+                        <button
+                          type="button"
+                          onClick={() => setWithdrawType('BANK')}
+                          className={`p-2.5 rounded-xl border text-left flex items-center space-x-2.5 transition ${
+                            withdrawType === 'BANK'
+                              ? 'border-emerald-500 bg-emerald-500/15 text-emerald-400 font-bold'
+                              : isLight ? 'border-slate-200 bg-slate-100 text-slate-700' : 'border-[#293246] bg-[#10141f] text-gray-400'
+                          }`}
+                        >
+                          <Building2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <div>
+                            <div className="text-xs font-black">Bank Transfer</div>
+                            <div className="text-[10px] text-gray-400">IMPS / NEFT / RTGS</div>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => isCryptoUnlocked && setWithdrawType('CRYPTO')}
+                          disabled={!isCryptoUnlocked}
+                          className={`p-2.5 rounded-xl border text-left flex items-center space-x-2.5 transition ${
+                            !isCryptoUnlocked
+                              ? 'opacity-50 cursor-not-allowed border-dashed border-amber-500/30 bg-amber-500/5 text-gray-400'
+                              : withdrawType === 'CRYPTO'
+                              ? 'border-amber-500 bg-amber-500/15 text-amber-400 font-bold'
+                              : isLight ? 'border-slate-200 bg-slate-100 text-slate-700' : 'border-[#293246] bg-[#10141f] text-gray-400'
+                          }`}
+                        >
+                          {isCryptoUnlocked ? (
+                            <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0" />
+                          ) : (
+                            <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                          )}
+                          <div>
+                            <div className="text-xs font-black">VIP Crypto</div>
+                            <div className="text-[10px] text-gray-400">
+                              {isCryptoUnlocked ? 'USDT TRC20/BEP20' : 'Locked ≤ ₹1L'}
+                            </div>
+                          </div>
+                        </button>
                       </div>
-                    </button>
-                  </div>
-                </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Single Sleek Beneficiary Name Rule Notice */}
                 <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-start space-x-2">
@@ -1287,7 +1486,40 @@ Deposit Amount: ${curr.symbol}${numericDeposit.toLocaleString()} (${account.curr
                 )}
 
                 {/* Account Details Input */}
-                {withdrawType === 'UPI' ? (
+                {withdrawType === 'CRYPTO' ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center space-x-1.5">
+                      {(['USDT (TRC20)', 'USDT (BEP20)'] as const).map((net) => (
+                        <button
+                          key={net}
+                          type="button"
+                          onClick={() => setCryptoNetwork(net)}
+                          className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border ${
+                            cryptoNetwork === net
+                              ? 'bg-amber-500 text-slate-950 border-amber-500'
+                              : 'border-amber-500/30 text-amber-300'
+                          }`}
+                        >
+                          {net}
+                        </button>
+                      ))}
+                    </div>
+                    <div>
+                      <label className={`text-[11px] font-semibold block mb-1 ${isLight ? 'text-slate-600' : 'text-gray-400'}`}>
+                        Your {cryptoNetwork} Wallet Address *
+                      </label>
+                      <input
+                        type="text"
+                        value={cryptoWalletAddress}
+                        onChange={(e) => setCryptoWalletAddress(e.target.value)}
+                        placeholder="Enter USDT wallet address (min 10 chars)"
+                        className={`w-full border rounded-xl px-3 py-2 text-xs font-mono font-bold focus:outline-none ${
+                          isLight ? 'bg-slate-50 border-slate-300 text-slate-900' : 'bg-[#10141f] border-[#293246] text-white'
+                        }`}
+                      />
+                    </div>
+                  </div>
+                ) : withdrawType === 'UPI' ? (
                   <div>
                     <label className={`text-[11px] font-semibold block mb-1 ${isLight ? 'text-slate-600' : 'text-gray-400'}`}>
                       Your UPI ID (VPA) *

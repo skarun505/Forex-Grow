@@ -47,6 +47,11 @@ export class SettlementEngine extends EventEmitter {
         realBalance: updatedUser.realBalance,
         activeAccountType: updatedUser.activeAccountType,
         currency: updatedUser.currency,
+        requiredDepositTurnover: updatedUser.requiredDepositTurnover,
+        completedDepositTurnover: updatedUser.completedDepositTurnover,
+        lockedBonusBalance: updatedUser.lockedBonusBalance,
+        requiredBonusTurnover: updatedUser.requiredBonusTurnover,
+        completedBonusTurnover: updatedUser.completedBonusTurnover,
       });
     });
   }
@@ -316,6 +321,14 @@ export class SettlementEngine extends EventEmitter {
       user.demoBalance = Number((user.demoBalance - tradeAmount).toFixed(2));
     } else {
       user.realBalance = Number((user.realBalance - tradeAmount).toFixed(2));
+      // Track 1x Deposit Turnover & 3x Bonus Wagering Progress on REAL trades
+      user.completedDepositTurnover = Number(((user.completedDepositTurnover || 0) + tradeAmount).toFixed(2));
+      if ((user.requiredBonusTurnover || 0) > (user.completedBonusTurnover || 0)) {
+        user.completedBonusTurnover = Number(((user.completedBonusTurnover || 0) + tradeAmount).toFixed(2));
+        if (user.completedBonusTurnover >= (user.requiredBonusTurnover || 0)) {
+          user.lockedBonusBalance = 0;
+        }
+      }
       // Alex Rivera is purely a test/sandbox account; only real trader accounts reflect in platform admin metrics
       if (user.id !== 'usr_quotex_vip_99') {
         const volumeUSD = user.currency === 'INR' ? tradeAmount / 95 : tradeAmount;
@@ -353,6 +366,21 @@ export class SettlementEngine extends EventEmitter {
     this.activeTrades.set(trade.id, trade);
     SupabaseDb.saveTrade(trade);
     this.adminManager.persistUser(user);
+
+    if (user.activeAccountType === 'REAL') {
+      this.emit('balance_updated', {
+        userId: user.id,
+        demoBalance: user.demoBalance,
+        realBalance: user.realBalance,
+        activeAccountType: user.activeAccountType,
+        currency: user.currency,
+        requiredDepositTurnover: user.requiredDepositTurnover,
+        completedDepositTurnover: user.completedDepositTurnover,
+        lockedBonusBalance: user.lockedBonusBalance,
+        requiredBonusTurnover: user.requiredBonusTurnover,
+        completedBonusTurnover: user.completedBonusTurnover,
+      });
+    }
 
     const newBalance =
       user.activeAccountType === 'DEMO'
