@@ -16,6 +16,7 @@ interface AssetState {
   timeframeCurrentCandle: Map<number, Candle>;
   volatility: number;
   sentiment: Sentiment;
+  anchorPrice?: number;
 }
 
 function createSeededRandom(seed: number) {
@@ -338,6 +339,7 @@ export class MarketEngine extends EventEmitter {
       const dec = state.asset.decimalPlaces;
       const formattedPrice = Number(data.price.toFixed(dec));
       state.asset.isRealFeed = true;
+      state.anchorPrice = formattedPrice;
       if (typeof data.change24h === 'number') {
         state.asset.change24h = data.change24h;
       }
@@ -442,6 +444,7 @@ export class MarketEngine extends EventEmitter {
             state.timeframeCurrentCandle.set(tf, { ...last });
             const livePrice = res.currentPrice ?? last.close;
             state.asset.currentPrice = livePrice;
+            state.anchorPrice = livePrice;
             if (typeof res.change24h === 'number') {
               state.asset.change24h = res.change24h;
             }
@@ -555,16 +558,24 @@ export class MarketEngine extends EventEmitter {
       if (state.asset.category === 'crypto' && state.asset.isRealFeed && this.binanceFeed.getConnected()) {
         continue;
       }
-      if (state.asset.category !== 'crypto' && this.yahooFeed.isAssetLive(state.asset.id)) {
-        continue;
-      }
 
       const { asset, volatility } = state;
       const dec = asset.decimalPlaces;
+      let newPrice: number;
+      let tickVol: number;
 
-      const delta = (Math.random() - 0.498) * volatility * 0.7;
-      const newPrice = Number(Math.max(0.0001, asset.currentPrice + delta).toFixed(dec));
-      const tickVol = Math.max(5, Math.round((Math.abs(delta) / Math.max(newPrice, 0.0001)) * 500000 + Math.random() * 25));
+      if (state.asset.category !== 'crypto' && this.yahooFeed.isAssetLive(state.asset.id)) {
+        // Smooth 500ms broker-grade micro-tick flow anchored to the real live Spot/Market price
+        const anchor = state.anchorPrice ?? asset.currentPrice;
+        const driftPull = (anchor - asset.currentPrice) * 0.42;
+        const microOsc = (Math.random() - 0.5) * volatility * 0.48;
+        newPrice = Number(Math.max(0.0001, asset.currentPrice + driftPull + microOsc).toFixed(dec));
+        tickVol = Math.max(1, Math.round((Math.abs(newPrice - asset.currentPrice) / Math.max(newPrice, 0.0001)) * 450000 + Math.random() * 6));
+      } else {
+        const delta = (Math.random() - 0.498) * volatility * 0.7;
+        newPrice = Number(Math.max(0.0001, asset.currentPrice + delta).toFixed(dec));
+        tickVol = Math.max(5, Math.round((Math.abs(delta) / Math.max(newPrice, 0.0001)) * 500000 + Math.random() * 25));
+      }
 
       this.applyTick(state, newPrice, nowSeconds, tickVol);
 

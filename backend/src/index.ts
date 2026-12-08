@@ -93,13 +93,13 @@ app.get('/api/assets', (req, res) => {
 });
 
 app.get('/api/candles/:assetId', (req, res) => {
-  const tf = Number(req.query.timeframe) || 5;
+  const tf = Number(req.query.timeframe) || 60;
   const candles = marketEngine.getCandles(req.params.assetId, tf);
   res.json(candles);
 });
 
 app.get('/api/assets/:assetId/candles', (req, res) => {
-  const tf = Number(req.query.timeframe) || 5;
+  const tf = Number(req.query.timeframe) || 60;
   const candles = marketEngine.getCandles(req.params.assetId, tf);
   res.json({ assetId: req.params.assetId, timeframe: tf, candles });
 });
@@ -2173,7 +2173,7 @@ marketEngine.on('tick', (tick) => {
 marketEngine.on('candle_update', ({ assetId, candle }) => {
   for (const session of clients.values()) {
     if (session.subscribedAsset === assetId && session.ws.readyState === WebSocket.OPEN) {
-      const tf = session.timeframe || 5;
+      const tf = session.timeframe || 60;
       const activeCandle = marketEngine.getCurrentCandle(assetId, tf) || candle;
       session.ws.send(JSON.stringify({ 
         type: 'CANDLE_UPDATE', 
@@ -2260,7 +2260,7 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
   const session: ClientSession = {
     ws,
     subscribedAsset: defaultAsset,
-    timeframe: 5,
+    timeframe: 60,
     userId: queryUserId,
     sessionToken: queryToken,
   };
@@ -2374,7 +2374,7 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
         }
 
         case 'SET_TIMEFRAME': {
-          session.timeframe = action.timeframe || 5;
+          session.timeframe = action.timeframe || 60;
           const targetAsset = action.assetId || session.subscribedAsset;
           const candles = marketEngine.getCandles(targetAsset, session.timeframe);
           sendToClient(ws, {
