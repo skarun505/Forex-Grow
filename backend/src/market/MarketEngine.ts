@@ -403,59 +403,63 @@ export class MarketEngine extends EventEmitter {
       }
     } catch {}
 
-    // 2. Fetch Binance historical OHLCV for crypto
-    for (const sym of cryptoSymbols) {
-      const state = this.assets.get(sym);
-      if (!state) continue;
-      await Promise.allSettled(
-        realTimeframes.map(async (tf) => {
-          const candles = await fetchBinanceKlines(sym, tf, 160);
-          if (candles && candles.length > 1) {
-            const dec = state.asset.decimalPlaces;
-            const formatted = candles.map((c) => ({
-              time: c.time,
-              open: Number(c.open.toFixed(dec)),
-              high: Number(c.high.toFixed(dec)),
-              low: Number(c.low.toFixed(dec)),
-              close: Number(c.close.toFixed(dec)),
-              volume: Number(c.volume.toFixed(2)),
-            }));
-            const last = formatted[formatted.length - 1];
-            state.timeframeCandles.set(tf, formatted.slice(0, -1));
-            state.timeframeCurrentCandle.set(tf, { ...last });
-            state.asset.currentPrice = last.close;
-            state.asset.isRealFeed = true;
-          }
-        })
-      );
-    }
+    // 2. Fetch Binance historical OHLCV for all crypto assets in parallel
+    await Promise.allSettled(
+      cryptoSymbols.map(async (sym) => {
+        const state = this.assets.get(sym);
+        if (!state) return;
+        await Promise.allSettled(
+          realTimeframes.map(async (tf) => {
+            const candles = await fetchBinanceKlines(sym, tf, 160);
+            if (candles && candles.length > 1) {
+              const dec = state.asset.decimalPlaces;
+              const formatted = candles.map((c) => ({
+                time: c.time,
+                open: Number(c.open.toFixed(dec)),
+                high: Number(c.high.toFixed(dec)),
+                low: Number(c.low.toFixed(dec)),
+                close: Number(c.close.toFixed(dec)),
+                volume: Number(c.volume.toFixed(2)),
+              }));
+              const last = formatted[formatted.length - 1];
+              state.timeframeCandles.set(tf, formatted.slice(0, -1));
+              state.timeframeCurrentCandle.set(tf, { ...last });
+              state.asset.currentPrice = last.close;
+              state.asset.isRealFeed = true;
+            }
+          })
+        );
+      })
+    );
 
-    // 3. Fetch Yahoo Finance historical OHLCV for Forex, Commodities & Indices
+    // 3. Fetch Yahoo Finance historical OHLCV for all Forex, Commodities & Indices in parallel
     const yahooAssets = Object.keys(YAHOO_SYMBOL_MAP);
-    for (const assetId of yahooAssets) {
-      const state = this.assets.get(assetId);
-      if (!state) continue;
-      await Promise.allSettled(
-        realTimeframes.map(async (tf) => {
-          const res = await fetchYahooCandles(assetId, tf, state.asset.decimalPlaces);
-          if (res && res.candles.length > 1) {
-            const last = res.candles[res.candles.length - 1];
-            state.timeframeCandles.set(tf, res.candles.slice(0, -1));
-            state.timeframeCurrentCandle.set(tf, { ...last });
-            const livePrice = res.currentPrice ?? last.close;
-            state.asset.currentPrice = livePrice;
-            state.anchorPrice = livePrice;
-            if (typeof res.change24h === 'number') {
-              state.asset.change24h = res.change24h;
+    await Promise.allSettled(
+      yahooAssets.map(async (assetId) => {
+        const state = this.assets.get(assetId);
+        if (!state) return;
+        await Promise.allSettled(
+          realTimeframes.map(async (tf) => {
+            const res = await fetchYahooCandles(assetId, tf, state.asset.decimalPlaces);
+            if (res && res.candles.length > 1) {
+              const last = res.candles[res.candles.length - 1];
+              state.timeframeCandles.set(tf, res.candles.slice(0, -1));
+              state.timeframeCurrentCandle.set(tf, { ...last });
+              const livePrice = res.currentPrice ?? last.close;
+              state.asset.currentPrice = livePrice;
+              state.anchorPrice = livePrice;
+              if (typeof res.change24h === 'number') {
+                state.asset.change24h = res.change24h;
+              }
+              state.asset.isRealFeed = true;
+              if (tf === 60) {
+                this.reanchorSyntheticSubTimeframes(state, livePrice);
+              }
             }
-            state.asset.isRealFeed = true;
-            if (tf === 60) {
-              this.reanchorSyntheticSubTimeframes(state, livePrice);
-            }
-          }
-        })
-      );
-    }
+          })
+        );
+      })
+    );
 
     console.log('✅ [MarketEngine] Hydrated real historical OHLCV candles (1m..1d) & volumes');
     this.emit('payouts_epoch_updated', this.getAssets());

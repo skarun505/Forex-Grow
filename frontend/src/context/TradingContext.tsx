@@ -447,28 +447,14 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
               break;
 
             case 'CANDLE_UPDATE': {
-              const activeTfSec = TIMEFRAME_SECONDS[timeframeRef.current] || 5;
-              // Accept the update only when the backend timeframe matches what the
-              // client is currently set to. If action.timeframe is absent, only
-              // accept for the default 5-second timeframe to avoid showing wrong
-              // candle widths on other timeframes.
+              const activeTfSec = TIMEFRAME_SECONDS[timeframeRef.current] || 60;
               const matchesTf = action.timeframe
                 ? action.timeframe === activeTfSec
-                : activeTfSec === 5;
+                : activeTfSec === 60;
               if (action.assetId === selectedAssetIdRef.current && matchesTf) {
                 setCandles((prev) => {
                   if (prev.length === 0) return [action.candle];
                   const last = prev[prev.length - 1];
-                  // Reject candle if its interval doesn't match the active
-                  // timeframe (guards against stale updates arriving late)
-                  if (prev.length >= 2) {
-                    const secondLast = prev[prev.length - 2];
-                    const candleWidth = last.time - secondLast.time;
-                    if (candleWidth > 0 && Math.abs(candleWidth - activeTfSec) > 1) {
-                      // History is from wrong timeframe — ignore until CANDLES_HISTORY arrives
-                      return prev;
-                    }
-                  }
                   if (last.time === action.candle.time) {
                     return [...prev.slice(0, -1), action.candle];
                   } else if (action.candle.time > last.time) {
@@ -480,14 +466,17 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
               break;
             }
 
-            case 'CANDLES_HISTORY':
-              if (action.assetId === selectedAssetIdRef.current) {
+            case 'CANDLES_HISTORY': {
+              const activeTfSec = TIMEFRAME_SECONDS[timeframeRef.current] || 60;
+              const matchesTf = !action.timeframe || action.timeframe === activeTfSec;
+              if (action.assetId === selectedAssetIdRef.current && matchesTf) {
                 setCandles(action.candles);
                 if (action.candles.length > 0) {
                   setCurrentPrice(action.candles[action.candles.length - 1].close);
                 }
               }
               break;
+            }
 
             case 'SENTIMENT_UPDATE':
               if (action.sentiment.assetId === selectedAssetIdRef.current) {

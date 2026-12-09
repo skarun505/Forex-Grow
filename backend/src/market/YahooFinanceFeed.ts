@@ -95,14 +95,26 @@ export async function fetchYahooCandles(
     const volumes: Array<number | null> = quote.volume || [];
 
     const rawCandles: RawOhlcvCandle[] = [];
+    const minTick = 1 / Math.pow(10, decimalPlaces);
     for (let i = 0; i < timestamps.length; i++) {
       const t = timestamps[i];
-      const o = opens[i];
-      const h = highs[i];
-      const l = lows[i];
-      const c = closes[i];
+      let o = opens[i];
+      let h = highs[i];
+      let l = lows[i];
+      let c = closes[i];
       if (t == null || o == null || h == null || l == null || c == null) continue;
       if (isNaN(o) || isNaN(h) || isNaN(l) || isNaN(c)) continue;
+
+      // Prevent flat horizontal dashes when Yahoo snapshots report identical O=H=L=C on 1m FX bars
+      if (h === l) {
+        const prev = rawCandles[rawCandles.length - 1];
+        if (prev && Math.abs(prev.close - c) / Math.max(c, 0.0001) < 0.003) {
+          o = prev.close;
+        }
+        const spread = Math.max(minTick * 2, Number((c * 0.00004).toFixed(decimalPlaces)));
+        h = Math.max(o, c) + spread;
+        l = Math.max(0.0001, Math.min(o, c) - spread);
+      }
 
       const rawVol = volumes[i];
       const vol =
